@@ -92,6 +92,31 @@ section exists, the top-level `tools`, `package`, `exe`, `features`,
 | `check` | commands execute in the repository's root on every run |
 | `build` | On a release run, the commands execute at the repository's root with `V15_BUILD_ID` and `V15_OUT`; they place the platform's release files (`release` → the platform → `files`) into `$V15_OUT`. |
 
+### Extra jobs
+
+`"jobs"` holds builds other than the app's platforms, such as a library it
+loads, each under a name of its own (not a platform's) with the same keys
+as a platform section, plus its `runner` (required) and its `outputs`, the
+files its `build` puts in `$V15_OUT` (there's no `release` entry for a
+job). A job runs only when it is named, never in a run of all the app's
+platforms, so `ci.sh` and `publish.sh` never see one:
+
+```json
+"jobs": {
+  "lib-macos": {
+    "runner": "macos-14",
+    "targets": ["aarch64-apple-darwin", "x86_64-apple-darwin"],
+    "build": ["bash scripts/build-lib.sh macos"],
+    "outputs": ["lib.dylib"]
+  }
+}
+```
+
+```bash
+source ../v15-build/scripts/dispatch.sh
+v15_build myapp "$sha" "$(date +%s)" lib-macos && v15_build_fetch "$V15_RUN" out key lib-macos
+```
+
 On every run, including releases, the checks execute first. The build
 cache is saved only by runs of main's commits and releases, preventing
 branches from overwriting main's cache (10 GB total across all apps).

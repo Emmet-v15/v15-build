@@ -20,7 +20,9 @@ mode="${1:?usage: run.sh check|build}"
 top="${V15_TOP:-$PWD}"
 cd "${V15_SRC:-src}"
 cfg=ops/build.json
-q() { jq -r --arg p "$PLATFORM" "$1" "$cfg" | tr -d '\r'; }
+# an extra job ("jobs" → its name) reads as a section, as in source.sh
+sec='(if (has($p) | not) and ((.jobs // {}) | has($p)) then .[$p] = .jobs[$p] else . end) | '
+q() { jq -r --arg p "$PLATFORM" "$sec$1" "$cfg" | tr -d '\r'; }
 
 for i in 1 2 3 4; do
   n="N$i" s="S$i"

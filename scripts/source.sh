@@ -71,10 +71,13 @@ clone() {
   git -C src checkout -q "$REF"
 }
 
-# The `ops/build.json` file at the platform: a field within its section
+# The `ops/build.json` file at the platform: a field within its section. An
+# extra job ("jobs" → its name) reads as a section of its own: `.[$p]` is the
+# job's (a job never has a platform's name)
 platforms="windows linux macos ios android"
 cfg=src/ops/build.json
-q() { jq -r --arg p "$PLATFORM" "$1" "$cfg" | tr -d '\r'; }
+sec='(if (has($p) | not) and ((.jobs // {}) | has($p)) then .[$p] = .jobs[$p] else . end) | '
+q() { jq -r --arg p "$PLATFORM" "$sec$1" "$cfg" | tr -d '\r'; }
 
 case "${1:-}" in
   names)
@@ -93,9 +96,17 @@ case "${1:-}" in
     fi
     # An app without platform sections is a Windows app (the original form)
     [ -n "$have" ] || have=" windows"
+    # extra jobs ("jobs" → name), each with its own "runner": they run only
+    # when PLATFORMS names them, never in a run of all the app's platforms
+    jobs=""
+    [ -f "$cfg" ] && jobs=$(jq -r '(.jobs // {}) | keys[]' "$cfg" | tr -d '\r' | tr '\n' ' ')
+    for j in $jobs; do
+      valid "$j" || { echo "jobs: $j is not a name (A-Z, a-z, 0-9, ., _, -)"; exit 1; }
+      case " $platforms " in *" $j "*) echo "jobs: $j is a platform's name"; exit 1 ;; esac
+    done
     run=""
     for p in $(echo "${PLATFORMS:-}" | tr ',' ' '); do
-      case " $have " in *" $p "*) run="$run $p" ;; *) echo "platforms: $p is not one of the app's:$have"; exit 1 ;; esac
+      case " $have $jobs " in *" $p "*) run="$run $p" ;; *) echo "platforms: $p is not one of the app's:$have${jobs:+ (jobs: ${jobs% })}"; exit 1 ;; esac
     done
     [ -n "$run" ] || run="$have"
     matrix="["
@@ -104,14 +115,16 @@ case "${1:-}" in
         windows) runner=windows-2025 ;;
         linux | android) runner=ubuntu-24.04 ;;
         macos | ios) runner=macos-15 ;;
+        *) runner="" ;;
       esac
       timeout=60
       if [ -f "$cfg" ]; then
-        r=$(jq -r --arg p "$p" '.[$p].runner // empty' "$cfg" | tr -d '\r')
-        t=$(jq -r --arg p "$p" '.[$p].timeout // empty' "$cfg" | tr -d '\r')
+        r=$(jq -r --arg p "$p" "$sec"'.[$p].runner // empty' "$cfg" | tr -d '\r')
+        t=$(jq -r --arg p "$p" "$sec"'.[$p].timeout // empty' "$cfg" | tr -d '\r')
         [ -z "$r" ] || runner="$r"
         [ -z "$t" ] || timeout="$t"
       fi
+      [ -n "$runner" ] || { echo "$p: a job names its \"runner\""; exit 1; }
       # pinned images only: "latest" moves under a build
       case "$runner" in windows-2025 | windows-2022 | ubuntu-24.04 | ubuntu-22.04 | macos-15 | macos-14) ;;
         *) echo "$p: runner $runner is not one of windows-2025, windows-2022, ubuntu-24.04, ubuntu-22.04, macos-15, macos-14"; exit 1 ;; esac
