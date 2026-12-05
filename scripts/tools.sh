@@ -101,6 +101,8 @@ case "$channel" in
   [0-9]*.[0-9]*.[0-9]*)
     case "$have" in "rustc $channel "*) ;; *) echo "::error::rust-toolchain.toml pins $channel, the runner has $have"; exit 1 ;; esac ;;
   nightly-[0-9]* | [0-9]*.[0-9]*) ;;
-  *) echo "::warning::Rust is not pinned (rust-toolchain.toml${channel:+ says $channel}): $have, whatever the runner had" ;;
+  *) why="no rust-toolchain.toml"
+    [ -z "$channel" ] || why="rust-toolchain.toml says $channel"
+    echo "::warning::Rust is not pinned ($why): $have, whatever the runner had" ;;
 esac
 echo "$have${TARGETS:+, $TARGETS}"

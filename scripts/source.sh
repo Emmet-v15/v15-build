@@ -69,6 +69,10 @@ EOF
 
 clone() {
   add "$REPO" "$KEY"
+  # files as committed, as the owner's PC checks them out: the Windows
+  # image's git turns LF into CRLF, so a test comparing a file's text (a
+  # generated block) failed only here
+  git config --global core.autocrlf false
   rm -rf src
   retry git clone -q --no-checkout ${1:+"$1"} "https://github.com/Emmet-v15/$REPO" src
   git -C src checkout -q "$REF"
