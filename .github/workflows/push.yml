@@ -14,7 +14,8 @@ name: push
 #   gh workflow run push.yml --repo Emmet-v15/v15-build            now
 #   gh workflow run push.yml --repo Emmet-v15/v15-build -f repos=sin -f branch=x
 #
-# An app is one step below (and its KEY_<APP>, scripts/add-repo.sh).
+# An app is one step below (and its KEY_<APP>, scripts/add-repo.sh). Not
+# v15-notify: its host is the kit's now, released from v15-kit.
 
 on:
   schedule:
@@ -95,12 +96,6 @@ jobs:
         env:
           REPO: v15-kit
           KEY: ${{ secrets.KEY_V15_KIT }}
-        run: bash builder/scripts/source.sh head
-      - name: v15-notify
-        if: github.event_name != 'workflow_dispatch' || inputs.repos == '' || contains(format(',{0},', inputs.repos), ',v15-notify,')
-        env:
-          REPO: v15-notify
-          KEY: ${{ secrets.KEY_V15_NOTIFY }}
         run: bash builder/scripts/source.sh head
       - name: vague-plans
         if: github.event_name != 'workflow_dispatch' || inputs.repos == '' || contains(format(',{0},', inputs.repos), ',vague-plans,')
