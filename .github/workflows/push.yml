@@ -1,0 +1,132 @@
+name: push
+
+# Checks every new commit on each app's main, so a push that breaks the
+# builder shows up within the hour instead of at the next release. Private
+# repositories can't run their own Actions, and git has no hook after a push,
+# so this polls: every 10 minutes it reads each app's main head with that
+# app's own read-only deploy key (one step per app, each step with its key
+# alone), then scripts/push.sh starts build.yml's check of a head not yet
+# checked (run "<app> <sha> push": checks and tests, no build id, nothing
+# signed or published, no build cache) and reports a finished one: a failure
+# opens an issue here, "push check: <app>", and the next commit that passes
+# closes it. scripts/status.sh shows each app's last checked commit.
+#
+#   gh workflow run push.yml --repo Emmet-v15/v15-build            now
+#   gh workflow run push.yml --repo Emmet-v15/v15-build -f repos=sin -f branch=x
+#
+# An app is one step below (and its KEY_<APP>, scripts/add-repo.sh).
+
+on:
+  schedule:
+    - cron: '4-59/10 * * * *'
+  workflow_dispatch:
+    inputs:
+      repos:
+        description: apps to read, comma separated (empty, all)
+        default: ''
+      branch:
+        description: the branch to check (main)
+        default: main
+
+permissions:
+  actions: write
+  issues: write
+  contents: read
+
+concurrency:
+  group: push
+  cancel-in-progress: false
+
+jobs:
+  push:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      BRANCH: ${{ inputs.branch || 'main' }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          path: builder
+          persist-credentials: false
+      - name: star3
+        if: github.event_name != 'workflow_dispatch' || inputs.repos == '' || contains(format(',{0},', inputs.repos), ',star3,')
+        env:
+          REPO: star3
+          KEY: ${{ secrets.KEY_STAR3 }}
+        run: bash builder/scripts/source.sh head
+      - name: sin
+        if: github.event_name != 'workflow_dispatch' || inputs.repos == '' || contains(format(',{0},', inputs.repos), ',sin,')
+        env:
+          REPO: sin
+          KEY: ${{ secrets.KEY_SIN }}
+        run: bash builder/scripts/source.sh head
+      - name: zeronetwork
+        if: github.event_name != 'workflow_dispatch' || inputs.repos == '' || contains(format(',{0},', inputs.repos), ',zeronetwork,')
+        env:
+          REPO: zeronetwork
+          KEY: ${{ secrets.KEY_ZERONETWORK }}
+        run: bash builder/scripts/source.sh head
+      - name: zerodisk
+        if: github.event_name != 'workflow_dispatch' || inputs.repos == '' || contains(format(',{0},', inputs.repos), ',zerodisk,')
+        env:
+          REPO: zerodisk
+          KEY: ${{ secrets.KEY_ZERODISK }}
+        run: bash builder/scripts/source.sh head
+      - name: zerorouter
+        if: github.event_name != 'workflow_dispatch' || inputs.repos == '' || contains(format(',{0},', inputs.repos), ',zerorouter,')
+        env:
+          REPO: zerorouter
+          KEY: ${{ secrets.KEY_ZEROROUTER }}
+        run: bash builder/scripts/source.sh head
+      - name: zeromemory
+        if: github.event_name != 'workflow_dispatch' || inputs.repos == '' || contains(format(',{0},', inputs.repos), ',zeromemory,')
+        env:
+          REPO: zeromemory
+          KEY: ${{ secrets.KEY_ZEROMEMORY }}
+        run: bash builder/scripts/source.sh head
+      - name: mars
+        if: github.event_name != 'workflow_dispatch' || inputs.repos == '' || contains(format(',{0},', inputs.repos), ',mars,')
+        env:
+          REPO: mars
+          KEY: ${{ secrets.KEY_MARS }}
+        run: bash builder/scripts/source.sh head
+      - name: v15-kit
+        if: github.event_name != 'workflow_dispatch' || inputs.repos == '' || contains(format(',{0},', inputs.repos), ',v15-kit,')
+        env:
+          REPO: v15-kit
+          KEY: ${{ secrets.KEY_V15_KIT }}
+        run: bash builder/scripts/source.sh head
+      - name: v15-notify
+        if: github.event_name != 'workflow_dispatch' || inputs.repos == '' || contains(format(',{0},', inputs.repos), ',v15-notify,')
+        env:
+          REPO: v15-notify
+          KEY: ${{ secrets.KEY_V15_NOTIFY }}
+        run: bash builder/scripts/source.sh head
+      - name: vague-plans
+        if: github.event_name != 'workflow_dispatch' || inputs.repos == '' || contains(format(',{0},', inputs.repos), ',vague-plans,')
+        env:
+          REPO: vague-plans
+          KEY: ${{ secrets.KEY_VAGUE_PLANS }}
+        run: bash builder/scripts/source.sh head
+      - name: bulletproof-vpn
+        if: github.event_name != 'workflow_dispatch' || inputs.repos == '' || contains(format(',{0},', inputs.repos), ',bulletproof-vpn,')
+        env:
+          REPO: bulletproof-vpn
+          KEY: ${{ secrets.KEY_BULLETPROOF_VPN }}
+        run: bash builder/scripts/source.sh head
+      - name: popcorn4
+        if: github.event_name != 'workflow_dispatch' || inputs.repos == '' || contains(format(',{0},', inputs.repos), ',popcorn4,')
+        env:
+          REPO: popcorn4
+          KEY: ${{ secrets.KEY_POPCORN4 }}
+        run: bash builder/scripts/source.sh head
+      - name: Infinicord
+        if: github.event_name != 'workflow_dispatch' || inputs.repos == '' || contains(format(',{0},', inputs.repos), ',Infinicord,')
+        env:
+          REPO: Infinicord
+          KEY: ${{ secrets.KEY_INFINICORD }}
+        run: bash builder/scripts/source.sh head
+      - name: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash builder/scripts/push.sh

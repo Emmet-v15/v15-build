@@ -2,7 +2,8 @@
 # Before the keys are removed and before any app code executes, the
 # platform's tools (ops/build.json, the platform's section):
 #   Rust     the toolchain rust-toolchain.toml names (else stable), with the
-#            section's "targets"
+#            section's "targets"; a pin to a version (1.98.1) the toolchain
+#            doesn't match fails the run, and no pin warns
 #   APT      "apt" packages (Linux)
 #   BREW     "brew" formulae (macOS)
 #   ANDROID  "android" in "tools": the runner's SDK and NDK, and the NDK's
@@ -81,4 +82,25 @@ if [ -n "${TARGETS:-}" ]; then
   # shellcheck disable=SC2086
   retry rustup target add $TARGETS > "$log" 2>&1 || { tail -5 "$log"; exit 1; }
 fi
-echo "$(rustc --version)${TARGETS:+, $TARGETS}"
+# The pin the app's cargo calls see (rustup's own lookup: this folder, then
+# each one above it), and the rustc that runs, which must be the pinned one:
+# the owner's PC and the builder build with the same compiler
+pin="" d=$PWD
+while [ -z "$pin" ]; do
+  for n in rust-toolchain.toml rust-toolchain; do [ -f "$d/$n" ] && pin="$d/$n" && break; done
+  [ "$d" != / ] && [ "$d" != "$(dirname "$d")" ] || break
+  d=$(dirname "$d")
+done
+channel=""
+if [ -n "$pin" ]; then
+  channel=$(sed -nE 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' "$pin" | head -1 | tr -d '\r')
+  [ -n "$channel" ] || channel=$(grep -vE '^[[:space:]]*(#|\[|$)' "$pin" | head -1 | tr -d '\r ')
+fi
+have=$(rustc --version)
+case "$channel" in
+  [0-9]*.[0-9]*.[0-9]*)
+    case "$have" in "rustc $channel "*) ;; *) echo "::error::rust-toolchain.toml pins $channel, the runner has $have"; exit 1 ;; esac ;;
+  nightly-[0-9]* | [0-9]*.[0-9]*) ;;
+  *) echo "::warning::Rust is not pinned (rust-toolchain.toml${channel:+ says $channel}): $have, whatever the runner had" ;;
+esac
+echo "$have${TARGETS:+, $TARGETS}"

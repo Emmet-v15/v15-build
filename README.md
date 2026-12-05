@@ -8,7 +8,8 @@ Android keystore, releasing, and installing—is performed on the owner's
 machine using a single shared script, `scripts/publish.sh`.
 
 Runs do not trigger on push or pull requests; the owner starts each run
-(`workflow_dispatch`, from `scripts/dispatch.sh`). A run fetches the app and
+(`workflow_dispatch`, from `scripts/dispatch.sh`), and the push poller
+checks each new commit on an app's main ([Push checks](#push-checks)). A run fetches the app and
 its private repositories using each repository's read-only deploy key, then
 deletes the keys before running the app's code. Each other secret an app
 names is read only by the step that needs it; no step sees every secret
@@ -81,8 +82,16 @@ section exists, the top-level `tools`, `package`, `exe`, `features`,
 |---|---|
 | `runner` | the image, one of `windows-2025`, `windows-2022`, `ubuntu-24.04`, `ubuntu-22.04`, `macos-15`, `macos-14`; default `windows-2025` (windows), `ubuntu-24.04` (linux, android), `macos-15` (macos, ios). Linux packages built on the oldest image run on the most systems |
 | `timeout` | Minutes before the job stops; default is 60 |
-| `tools` | `node` (22; `node:20`), `java` (Temurin 17; `java:21`), `android` (the runner's SDK and NDK as `ANDROID_HOME` and `NDK_HOME`, and the NDK's compilers for cargo's Android targets), `xcode:16.4` (that Xcode selected), `nasm`, `bun` (1.4.2; `bun:1.4.3`) |
+| `tools` | `node` (the app's `.node-version`, else 22; `node:20`), `java` (Temurin 17; `java:21`), `android` (the runner's SDK and NDK as `ANDROID_HOME` and `NDK_HOME`, and the NDK's compilers for cargo's Android targets), `xcode:16.4` (that Xcode selected), `nasm`, `bun` (1.4.2; `bun:1.4.3`) |
 | `targets` | Rust targets added to the toolchain (`rust-toolchain.toml`, otherwise stable) |
+
+Every app pins its Rust in a `rust-toolchain.toml` at its root (the kit's:
+an exact stable version, `profile = "minimal"`, `rustfmt` and `clippy`), so
+rustup gives this PC and the builder the same compiler. Every run installs
+the pin (the original form too) and fails when the runner's `rustc` isn't
+it; an app without a pin warns. An app whose build runs Node pins it the
+same way in `.node-version` (`24.11.0`): every job of the app installs that
+Node, and `test.sh` warns here when this PC's differs.
 | `apt`, `brew` | packages installed first (Linux, macOS) |
 | `checkouts` | up to 2 more private repositories, checked out beside the app (`src/`) at `path`, at `ref` (default `main`) with their history: `{"repo": "name"}` with its `KEY_<NAME>`, or `{"secret": "NAME"}`, whose repository and key are the app's secrets `NAME_REPO_<APP>` and `NAME_KEY_<APP>` (a name that stays out of the public log) |
 | `secrets` | up to 4 of the app's own secrets, `NAME_<APP>`, in the environment of its `check` and `build` commands as `NAME` |
@@ -119,7 +128,8 @@ v15_build myapp "$sha" "$(date +%s)" lib-macos && v15_build_fetch "$V15_RUN" out
 
 On every run, including releases, the checks execute first. The build
 cache is saved only by runs of main's commits and releases, preventing
-branches from overwriting main's cache (10 GB total across all apps).
+branches from overwriting main's cache (10 GB total across all apps). Push
+checks (cache `none`) neither restore nor save it.
 
 ### Setting one up
 
@@ -146,6 +156,35 @@ failed jobs once only if the failure was due to infrastructure issues (a
 lost runner, a timeout, or a network fault during setup), not if a check or
 the build failed. `V15_BUILDER_REF=<branch>` executes this repository's
 workflow from a branch.
+
+## Push checks
+
+`.github/workflows/push.yml` runs every 10 minutes (GitHub may start it
+later). It reads each app's main head with that app's own deploy key, one
+step per app, and `scripts/push.sh` starts this workflow's check of each
+head not yet checked: run `<app> <sha> push`, checks and tests only (no
+build id: nothing is built for release, signed, kept or published), with
+no build cache, so it passes only as a clean runner builds it. When it
+finishes:
+
+- **fails**: an issue here, `push check: <app>`, mentions the owner (so
+  GitHub notifies them) with the commit, the failed jobs and steps, and the
+  error lines; a later failure adds to it. A failure outside the app's own
+  steps (a lost runner, a network fault in setup) runs once more first.
+- **passes**: that app's open issue is closed.
+
+```bash
+bash scripts/status.sh                     # each app's last checked commit and result
+gh workflow run push.yml --repo Emmet-v15/v15-build                      # poll now
+gh workflow run push.yml --repo Emmet-v15/v15-build -f repos=sin -f branch=wip   # a branch
+```
+
+An app is one step in `push.yml` (its name and `KEY_<APP>`). It polls rather
+than reacting to a push: the apps' repositories are private and can't run
+Actions, git has no hook after a push, and a hook on this PC would miss
+pushes from anywhere else. GitHub turns a scheduled workflow off after 60
+days without a commit to this repository; `status.sh` says so and how to
+turn it back on.
 
 ## Tests
 

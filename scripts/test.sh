@@ -18,6 +18,13 @@ top=$(git -C "$app" rev-parse --show-toplevel 2> /dev/null) || { echo "test: no 
 cd "$top"
 cfg=ops/build.json
 [ -f "$cfg" ] || { echo "test: $top has no $cfg"; exit 1; }
+# the builder runs the Node .node-version names (and rustup, the Rust
+# rust-toolchain.toml pins, here as there)
+if [ -f .node-version ] && [ -z "${GITHUB_ACTIONS:-}" ]; then
+  want=$(tr -d ' \r\n' < .node-version)
+  have=$(node --version 2> /dev/null)
+  [ "$have" = "v${want#v}" ] || echo "warning: node ${have:-missing} here, the builder runs ${want#v} (.node-version)"
+fi
 cmds=$(node -e '
   const c = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
   const t = c.test;

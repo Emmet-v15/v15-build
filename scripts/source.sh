@@ -14,6 +14,9 @@
 #                     "keychain", its "dir", tools and cache folders
 #   source.sh mask    with M1, M2: masks those values in the log
 #   source.sh deps    with D1..D4 (repos) and K1..K4 (their keys)
+#   source.sh head    with KEY (push.yml): REPO's head of BRANCH (default
+#                     main), appended to $RUNNER_TEMP/heads as "<repo> <sha>
+#                     <branch>"; the key is gone when it returns
 #
 # Each key gets its own ssh host alias, ensuring the correct key maps to
 # the correct repository, whose https URL points to that alias;
@@ -159,6 +162,15 @@ case "${1:-}" in
     fi
     out "dir=$dir"
     out "legacy=$legacy"
+    # .node-version, when the app has one, is the Node of every job (over
+    # "node" and "node:N"), as on the owner's PC
+    nodev=""
+    if [ -f src/.node-version ]; then
+      nodev=$(tr -d ' \r\n' < src/.node-version)
+      nodev=${nodev#v}
+      case "$nodev" in '' | *[!0-9.]* | .* | *.) echo ".node-version: a version, like 24.11.0"; exit 1 ;; esac
+      out "node=$nodev"
+    fi
     app=$(id "$REPO")
     workspaces="src/$dir"
 
@@ -178,8 +190,8 @@ case "${1:-}" in
       for tool in $(q '.[$p].tools[]? // empty'); do
         case "$tool" in
           nasm) out "nasm=true" ;;
-          node) out "node=22" ;;
-          node:[0-9]*) out "node=${tool#node:}" ;;
+          node) [ -n "$nodev" ] || out "node=22" ;;
+          node:[0-9]*) [ -n "$nodev" ] || out "node=${tool#node:}" ;;
           java) out "java=17" ;;
           java:[0-9]*) out "java=${tool#java:}" ;;
           android) out "android=true" ;;
@@ -281,5 +293,25 @@ $c"
       add "${!d}" "${!k:-}"
     done
     ;;
-  *) echo "usage: source.sh names|plan|app|mask|deps"; exit 1 ;;
+  head)
+    # push.yml reads each app's head with that app's key alone, one step
+    # per app; a missing key or an unreadable repository warns, and the
+    # other apps are still read
+    valid "$REPO" || { echo "repo: a repository name under Emmet-v15"; exit 1; }
+    branch="${BRANCH:-main}"
+    validref "$branch" || { echo "branch: a branch name"; exit 1; }
+    sha=""
+    if [ -n "${KEY:-}" ]; then
+      add "$REPO" "$KEY"
+      sha=$(retry git ls-remote "https://github.com/Emmet-v15/$REPO" "refs/heads/$branch" 2> /dev/null \
+        | awk -v r="refs/heads/$branch" '$2 == r { print $1 }' | tr -d '\r') || true
+      rm -rf "$keys" ~/.ssh/config
+      git config --global --remove-section "url.git@gh-$REPO:Emmet-v15/$REPO" 2> /dev/null || true
+    fi
+    case "$sha" in *[!0-9a-f]* | '') sha="" ;; esac
+    [ "${#sha}" = 40 ] || { echo "::warning::$REPO: no $branch read (KEY_$(id "$REPO"): scripts/add-repo.sh $REPO)"; exit 0; }
+    echo "$REPO $sha $branch" >> "$RUNNER_TEMP/heads"
+    echo "$REPO $branch at ${sha:0:7}"
+    ;;
+  *) echo "usage: source.sh names|plan|app|mask|deps|head"; exit 1 ;;
 esac
