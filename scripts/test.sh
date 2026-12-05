@@ -58,8 +58,11 @@ while IFS= read -r cmd; do
   else
     failed=$((failed + 1))
     if [ -n "$ci" ]; then echo "::error::$cmd"; else echo "FAILED ($(($(date +%s) - t)) s): $cmd"; fi
-    # error lines only; if none exist, the log's last lines
-    grep -iE "^ *error|error:|error\[|FAILED|panicked at|^E |not ok|Traceback|What went wrong|^\* " "$log" | head -40 | grep . || tail -15 "$log"
+    # error lines only (colours off: bun colours them on the runner, and
+    # names a failed test "(fail)"); if none exist, the log's last lines
+    sed -E 's/\x1b\[[0-9;]*m//g' "$log" > "$log.plain"
+    grep -iE "^ *error|error:|error\[|FAILED|\(fail\)|^ *[0-9]+ fail$|unhandled|timed out|panicked at|^E |not ok|Traceback|What went wrong|^\* " "$log.plain" \
+      | head -40 | grep . || tail -15 "$log.plain"
     [ -n "$ci" ] || echo "   the whole output: $(cygpath -w "$log" 2> /dev/null || echo "$log")"
   fi
 done <<< "$cmds"
