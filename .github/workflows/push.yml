@@ -15,11 +15,12 @@ name: push
 #   gh workflow run push.yml --repo Emmet-v15/v15-build -f repos=sin -f branch=x
 #
 # An app is one step below (and its KEY_<APP>, scripts/add-repo.sh). Not
-# v15-notify: its host is the kit's now, released from v15-kit.
+# v15-notify (its host is the kit's now, released from v15-kit) nor zerorouter
+# (archived, merged into zeronetwork).
 
 on:
   schedule:
-    - cron: '4-59/10 * * * *'
+    - cron: '4,14,24,34,44,54 * * * *'
   workflow_dispatch:
     inputs:
       repos:
@@ -72,12 +73,6 @@ jobs:
         env:
           REPO: zerodisk
           KEY: ${{ secrets.KEY_ZERODISK }}
-        run: bash builder/scripts/source.sh head
-      - name: zerorouter
-        if: github.event_name != 'workflow_dispatch' || inputs.repos == '' || contains(format(',{0},', inputs.repos), ',zerorouter,')
-        env:
-          REPO: zerorouter
-          KEY: ${{ secrets.KEY_ZEROROUTER }}
         run: bash builder/scripts/source.sh head
       - name: zeromemory
         if: github.event_name != 'workflow_dispatch' || inputs.repos == '' || contains(format(',{0},', inputs.repos), ',zeromemory,')
