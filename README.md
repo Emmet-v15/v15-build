@@ -20,6 +20,18 @@ key, kept for one day, and their sha256 and size are printed in the log
 A Windows exe also gets its brotli copy, `<exe>.br`, made on the runner. Runner
 images and actions are pinned (images by name, actions by commit).
 
+On this PC, `.\v15-build.ps1 <command>` in PowerShell runs the scripts through
+Git Bash (alone it lists them; `-WhatIf` prints what one would run):
+
+| command | |
+|---|---|
+| `test [app] [file\|name\|--changed]` | an app's tests ([Tests](#tests)) |
+| `bench [app] [name\|show]` | an app's benchmarks ([Benchmarks](#benchmarks)) |
+| `status` | each app's last push check ([Push checks](#push-checks)) |
+| `kit <app>…` | the v15-kit an app builds with ([The kit's version](#the-kits-version)) |
+| `check <app>` | the app's checks on the builder, at its pushed main |
+| `publish <app>` | a release ([A release](#a-release)); needs the owner's word |
+
 ## An app
 
 `ops/build.json` in the app's repository. A Windows-only Rust app
@@ -232,6 +244,71 @@ for app in myapp otherapp; do bash ~/projects/v15-build/scripts/test.sh $app || 
 
 and commit in each that passed.
 
+### One test, or what changed
+
+```bash
+bash ~/projects/v15-build/scripts/test.sh myapp crates/core/src/scan.rs   # one file
+bash ~/projects/v15-build/scripts/test.sh myapp scan_skips_links          # one test, by name
+bash ~/projects/v15-build/scripts/test.sh myapp --changed --list          # what the diff runs, and why
+bash ~/projects/v15-build/scripts/test.sh myapp --changed [--since <rev>]
+```
+
+- **A file**: a Rust file runs its crate's tests in it (`tests/x.rs`: `--test x`;
+  `src/a/b.rs`: the filter `a::b::`; `lib.rs`: `--lib`); a JS/TS test file (`*.test.*`,
+  `*.spec.*`, `test-*`, under `test/` or `tests/`) runs with `bun test` in a bun
+  repository, else `node --test`; a `test_*.py` or `test-*.sh` runs by itself; a test the
+  test map names runs as the map says; any other file runs what the map runs for it.
+- **A name**: a test the map names, else cargo's (`cargo test --workspace --locked <name>`)
+  or bun's (`bun test -t <name>`) tests whose name holds it.
+- **`--changed`**: the files changed since the merge base with `origin/main` (or
+  `--since <rev>`), committed or not, and new ones, through the test map. A file the map
+  doesn't name, or one of its `everything`, runs everything: the `test` list and every test
+  the map names. With no test map, it is the whole `test` list.
+
+The test map, `ops/test-map.json` (or `scripts/test-map.json`), is only for an app whose
+slower integration suites aren't all worth running for every change; its format is star's:
+
+```json
+{
+  "tests": { "smoke": { "file": "test-smoke.js" }, "ui": { "file": "test-ui.js" } },
+  "benches": { "gpu": { "file": "bench-gpu.js", "env": "BENCH_GPU" } },
+  "everything": ["scripts/harness.js", "package.json"],
+  "map": [
+    { "files": ["**/*.md", "docs/**"], "run": [] },
+    { "files": ["public/*.css"], "run": ["ui"] },
+    { "files": ["src/**"], "run": ["unit", "smoke"] }
+  ],
+  "run": "node scripts/test-all.js --server {names}",
+  "always": ["smoke"]
+}
+```
+
+A test's `file` is beside the map (else from the root). `map` globs (`**` any folders, `*`
+within a name, `?` one character) run the union of what every entry a file matches names:
+`[]` nothing, `["*"]` everything, `unit` the `test` list. Optional: `run`, the app's own
+harness for named tests (`{names}`, `{files}`; without it each file runs by itself), and
+`always`, names every scoped run includes.
+
+## Benchmarks
+
+Measurements (kbps, dB, latency, fps, memory) are numbers, not pass marks (WORKFLOW.md §7):
+
+```bash
+bash ~/projects/v15-build/scripts/bench.sh myapp          # every bench (or name one)
+bash ~/projects/v15-build/scripts/bench.sh myapp show     # the last run against its baselines
+bash ~/projects/v15-build/scripts/bench.sh record <name> <value> [unit] [lower|higher]
+```
+
+It runs `ops/build.json`'s `"bench"` commands and the test map's `benches` (one with `env`
+only when that variable is `1`; `benchRun` is their harness, like `run`). Each prints
+`BENCH {"name": "…", "value": 12.5, "unit": "ms", "better": "lower"}` lines (`"floor"`: a
+ratio's least change worth a flag; `"abs"`: flagged when worse by more than this). Every
+number is appended to the main checkout's `state/bench/history.jsonl` (gitignored; a worktree
+shares it; `BENCH_DIR` elsewhere), the records star's `scripts/bench.js` writes, and compared
+with the median of its last 5 ok runs on this PC (3 at least): 3x worse is flagged. It never
+blocks: it exits 0, and a bench command that fails is reported and its numbers kept out of
+the baselines.
+
 ## The kit's version
 
 Every run first reads which v15-kit the app's Cargo.lock files build with
@@ -293,6 +370,7 @@ cover everything:
 | `android.sign` | `{"keystore": "…", "password": "…", "alias": "…"}`: The unsigned APK is signed here using zipalign and apksigner; the keystore remains on this machine. |
 | `manifest`, `base` | the signed manifest's asset name (default `manifest.json`) and the live manifest it extends (default `<site>/manifest.json`) |
 | `extra` | commands that add the app's own files to the release (`$V15_OUT`, with `V15_BUILD_ID`, `V15_VERSION`, `V15_KEY` (the update key's file), `REMOTE`), such as an older manifest; files left on the builder (all but the APK) are not in `$V15_OUT`: their `v15-sum` lines are in `$V15_OUT/../sums-<platform>` |
+| `<platform>.symbols` | file names (not paths) the platform's build puts in `$V15_OUT` beside its files: a PDB, split debug info, an unstripped `.so`, source maps. In the original form, `windows.symbols` names files in `target/release/` (`myapp.pdb`). They leave the runner in their own artifact, `<platform>-symbols`; a missing one only warns. [Symbols](#symbols) |
 | `pull` | Release-pull configurations, one per release, starting with the app's own; the default is the first of `ops/<app>.json`, `<dir>/ops/<app>.json`, and `ops/release-pull/<app>.json`. A release contains only its configuration's assets and their `SHA256SUMS`. The first release must be complete, whereas a subsequent release (such as star's desktop packages) proceeds once it is ready. |
 
 The app stores a single-line `scripts/publish.sh`:
@@ -345,6 +423,18 @@ same cargo command and features or the same build commands, subject to the
 RAM rule) to handle a GitHub outage or billing block; those files go up in
 the GitHub release, as before. Work is stored in `state/release/<build>/`
 (keeping the newest 3).
+
+### Symbols
+
+Crash reports name frames as module + offset; the build's symbols turn them into functions
+and lines. `SYMBOLS=1` (off until the owner turns reports on; then `SYMBOLS` near the top of
+`publish.sh` becomes 1) archives each platform's `symbols` on the server after the release,
+in `~/v15-reports/symbols/<app>/<build>/`: the server fetches the run's `<platform>-symbols`
+artifact itself (the gh token and the artifact key on stdin, as release-pull gets them),
+decrypts it and checks each file against the run's `v15-sym` lines, so nothing large crosses
+this PC. A `LOCAL=1` build's go up over ssh. A file already there with other content is kept.
+A failure only warns (the release is live by then); `BUILD=<id> SYMBOLS=1` tries again while
+the run's artifact lasts (a day).
 
 ## Keys
 
