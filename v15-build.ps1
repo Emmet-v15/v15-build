@@ -45,6 +45,8 @@ $commands = [ordered]@{
                  Run  = { Invoke-Script 'kit.sh' $Rest } }
     check   = @{ Help = "the app's checks and tests on the builder, at its pushed main: <app>"
                  Run  = { Invoke-Check } }
+    'backup-keys' = @{ Help = "every app's keys into one encrypted archive: <folder on a USB drive> | --list (scripts/backup-keys.sh). The owner's"
+                 Run  = { Invoke-Script 'backup-keys.sh' $Rest } }
     publish = @{ Help = "a release, the shared way: <app> (scripts/publish.sh; `$env:DRY=1 builds and signs only). Needs the owner's word"
                  Run  = {
                      if (-not $Rest) { 'publish: name the app (its folder beside this repo)'; exit 1 }

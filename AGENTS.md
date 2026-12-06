@@ -18,6 +18,7 @@ commands, `-WhatIf` prints what one would run. Each runs a script here in Git Ba
 | status | `.\v15-build.ps1 status`: `bash scripts/status.sh`, each app's last push check, the poller, the open `push check` issues |
 | check | `.\v15-build.ps1 check <app>`: the app's checks on the builder at its pushed main (`dispatch.sh`'s `v15_build`); an app's own `scripts/ci.sh` does the same for its branch |
 | kit | `.\v15-build.ps1 kit <app>`: `bash scripts/kit.sh`, the v15-kit the app builds with; `bash scripts/bump-kit.sh <app>…` moves apps to a kit tag |
+| backup | `.\v15-build.ps1 backup-keys <folder on a USB drive>`: `bash scripts/backup-keys.sh`, every app's keys in one gpg-encrypted archive, checked; `--list` shows the files. The owner's (README.md, "Keys") |
 | deploy | `.\v15-build.ps1 publish <app>`: `bash scripts/publish.sh <app repo>`, an app's release (each app's own `scripts/publish.sh` calls it). Needs the owner's word |
 
 ## Live
@@ -25,7 +26,7 @@ commands, `-WhatIf` prints what one would run. Each runs a script here in Git Ba
 - The workflows run on GitHub: `build.yml` only by `workflow_dispatch` (from `dispatch.sh`),
   `push.yml` every 10 minutes. A push to main here changes every app's next run.
 - Releases install on empire through each app's release-pull config (v15-kit's
-  `ops/release-pull`); symbols, once the owner turns reports on, in empire's
+  `ops/release-pull`); symbols (on by default) in empire's
   `~/v15-reports/symbols/` (README.md, "Symbols").
 - Don't dispatch builder runs, releases or push-poller runs without the owner's word: they
   cost Actions minutes, and a release goes live.
@@ -80,6 +81,8 @@ run's log on GitHub.
   anything on empire: the owner's word first.
 - Secrets: never printed, never all exposed to one step.
 - Apps' keys (`state/*.pem`, `*.key`, keystores) are theirs; never read, copy or regenerate.
+  `backup-keys` is the owner's to run (it asks for the passphrase); test it only on a
+  stand-in tree (`V15_KEYS_ROOT`, `V15_KEYS_PASS`, `ALLOW_C=1`).
 
 ## Docs
 

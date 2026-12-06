@@ -427,8 +427,8 @@ the GitHub release, as before. Work is stored in `state/release/<build>/`
 ### Symbols
 
 Crash reports name frames as module + offset; the build's symbols turn them into functions
-and lines. `SYMBOLS=1` (off until the owner turns reports on; then `SYMBOLS` near the top of
-`publish.sh` becomes 1) archives each platform's `symbols` on the server after the release,
+and lines. Each release (on since the owner turned reports on, 2026-12-06; `SYMBOLS=0` skips it)
+archives each platform's `symbols` on the server after the release,
 in `~/v15-reports/symbols/<app>/<build>/`: the server fetches the run's `<platform>-symbols`
 artifact itself (the gh token and the artifact key on stdin, as release-pull gets them),
 decrypts it and checks each file against the run's `v15-sym` lines, so nothing large crosses
@@ -442,8 +442,15 @@ Each app's `state/` (gitignored) contains its update key
 `update-signing.pem` and `build-artifacts.key`; star's also includes its
 macOS certificate (`mac-signing.p12`, `.pw`), and its Android keystore is
 `star.keystore` (`.pw`) in its root. These files are the only copies:
-losing the update key or the keystore strands every installed app. Copies
-elsewhere are the owner's call.
+losing the update key or the keystore strands every installed app. The
+owner backs them up with `.\v15-build.ps1 backup-keys <folder on a USB drive>`
+(`scripts/backup-keys.sh`): every app's keys in one tar, encrypted with gpg
+(AES-256, a passphrase only the owner knows, asked twice), checked by
+decrypting it again, never written unencrypted; one copy on the drive, a
+second off-site. `--list` shows the files it takes; folders named in
+`~/projects/.key-backup-skip` are left out. Restore into an empty folder
+with `gpg -d v15-keys-<date>.tar.gpg | tar -xf -` and copy back only what's
+lost: a lost key is restored, never remade.
 
 The repository requires approval for all outside collaborators on fork pull
 requests, so no outside workflow runs occur here.

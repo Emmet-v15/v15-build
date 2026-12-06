@@ -24,7 +24,7 @@
 #   NOTES=...  the release notes the app shows
 #   SYMBOLS=1  after the release, the server archives its symbols ("release" →
 #              the platform → "symbols") in ~/v15-reports/symbols/<app>/<build>/
-#              for crash reports (README.md, "Symbols"): off until the owner
+#              for crash reports (README.md, "Symbols"); on by default
 #              turns reports on
 # Exit status 0 means everything was released (or, in DRY mode, was ready).
 # Status 3 indicates the app's own release proceeded (or was ready in DRY
@@ -50,9 +50,9 @@ DRY="${DRY:-0}"
 LOCAL="${LOCAL:-0}"
 REMOTE="${REMOTE:-empire}"
 NOTES="${NOTES:-}"
-# Symbols archived on the server for crash reports: stays 0 until the owner
-# turns reports on (then 1 here, or SYMBOLS=1 for one release).
-SYMBOLS="${SYMBOLS:-0}"
+# Symbols archived on the server for crash reports (on since the owner turned
+# reports on, 2026-12-06; SYMBOLS=0 skips them for one release).
+SYMBOLS="${SYMBOLS:-1}"
 CFG=ops/build.json
 PLATFORMS_ALL="windows linux macos ios android"
 
