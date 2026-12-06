@@ -278,3 +278,24 @@ jobs:
           path: out/*
           retention-days: 1
           if-no-files-found: error
+      # The release's symbols ("release" → the platform → "symbols": PDBs,
+      # split debug info, source maps), set aside in symbols/ by run.sh or
+      # release.sh: encrypted the same way, in their own artifact, which the
+      # server fetches for crash reports when the owner's publish.sh runs with
+      # SYMBOLS=1. Their lines are v15-sym, apart from the release's v15-sum.
+      - name: symbols
+        if: inputs.build != '' && hashFiles('symbols/*') != ''
+        working-directory: symbols
+        env:
+          K: ${{ secrets[steps.names.outputs.artifact] }}
+        run: |
+          for f in *; do
+            echo "v15-sym $(openssl dgst -sha256 -r "$f" | cut -d' ' -f1) $(wc -c < "$f" | tr -d ' ') $f"
+            openssl enc -aes-256-cbc -md sha256 -pbkdf2 -iter 100000 -salt -in "$f" -out "$f.enc" -pass env:K && rm "$f"
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: inputs.build != '' && hashFiles('symbols/*') != ''
+        with:
+          name: ${{ matrix.platform }}-symbols
+          path: symbols/*
+          retention-days: 1

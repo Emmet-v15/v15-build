@@ -29,7 +29,7 @@ runs=$(gh run list --repo "$B" --workflow build.yml --limit 500 --json databaseI
   | tr -d '\r') || { echo "the builder's runs weren't listed"; exit 1; }
 
 # the steps that fail because of the app (dispatch.sh's _v15_app_step)
-app_step() { case "$1" in kit | check | release | encrypt) return 0 ;; esac; return 1; }
+app_step() { case "$1" in kit | check | release | encrypt | symbols) return 0 ;; esac; return 1; }
 summary() { echo "$1" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"; }
 issue_of() {
   gh issue list --repo "$B" --state open --limit 100 --json number,title \

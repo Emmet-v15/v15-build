@@ -21,8 +21,16 @@ jq -r '.before_release[]? // empty' "$cfg" | tr -d '\r' | while IFS= read -r cmd
   bash -c "$cmd" > "$top/before.log" 2>&1 || { echo "::error::$cmd"; grep -iE "fail|error" "$top/before.log" | head -20; exit 1; }
 done
 
+syms=$(jq -r '.release.windows.symbols // [] | .[]' "$cfg" | tr -d '\r')
 cd "${DIR:-.}"
 cargo build --release --locked -p "$pkg" ${features:+--features "$features"} > "$top/build.log" 2>&1 \
   || { grep -E "^error" "$top/build.log" | head -20; exit 1; }
 mkdir -p "$top/out"
 cp "target/release/$exe" "$top/out/"
+# its symbols ("release" → "windows" → "symbols": the PDB, say), set aside in
+# symbols/ for their own artifact; a missing one only warns
+for f in $syms; do
+  case "$f" in *[!A-Za-z0-9._-]*) echo "::warning::symbols: names, not paths: $f"; continue ;; esac
+  if [ -f "target/release/$f" ]; then mkdir -p "$top/symbols"; cp "target/release/$f" "$top/symbols/"
+  else echo "::warning::no target/release/$f (symbols)"; fi
+done

@@ -22,6 +22,10 @@
 #   PLATFORMS="windows android"  build only these this time (a release
 #              needing another platform's files waits)
 #   NOTES=...  the release notes the app shows
+#   SYMBOLS=1  after the release, the server archives its symbols ("release" →
+#              the platform → "symbols") in ~/v15-reports/symbols/<app>/<build>/
+#              for crash reports (README.md, "Symbols"): off until the owner
+#              turns reports on
 # Exit status 0 means everything was released (or, in DRY mode, was ready).
 # Status 3 indicates the app's own release proceeded (or was ready in DRY
 # mode), but a subsequent release is pending; use BUILD=<id> to resume it. Any
@@ -46,6 +50,9 @@ DRY="${DRY:-0}"
 LOCAL="${LOCAL:-0}"
 REMOTE="${REMOTE:-empire}"
 NOTES="${NOTES:-}"
+# Symbols archived on the server for crash reports: stays 0 until the owner
+# turns reports on (then 1 here, or SYMBOLS=1 for one release).
+SYMBOLS="${SYMBOLS:-0}"
 CFG=ops/build.json
 PLATFORMS_ALL="windows linux macos ios android"
 
@@ -102,6 +109,87 @@ BIN_URL=$(cfg 'c.release.linux && c.release.linux.url || ""')
 [ -n "$BIN" ] && [ -z "$BIN_URL" ] && BIN_URL="$SITE/$BIN"
 # sha256 and size of a file the builder made, from its v15-sum lines
 sum_of() { cat "$WORK"/sums-* 2>/dev/null | awk -v n="$1" '$3 == n { print $1, $2; exit }'; }
+run_of() { cat "$WORK/run-$1" 2>/dev/null || true; }
+
+# ── symbols (SYMBOLS=1): the server archives each platform's symbols in
+# ~/v15-reports/symbols/<app>/<build>/. From a builder run it fetches the
+# <platform>-symbols artifact itself (the gh token and the artifact key on
+# stdin, then the run's v15-sym lines, each file checked against them); from
+# LOCAL=1 they go up over ssh. A file already there with other content is
+# kept. A failure only warns: the release is live by then.
+SYM_REMOTE='set -eu
+mode=$1 app=$2 build=$3 id=$4 builder=$5
+umask 077
+tmp=$(mktemp -d)
+trap "rm -rf \"$tmp\"" EXIT
+mkdir "$tmp/x"
+if [ "$mode" = run ]; then
+  IFS= read -r token
+  IFS= read -r key
+  cat > "$tmp/sums"
+  printf "Authorization: Bearer %s\n" "$token" > "$tmp/h"
+  curl -fsSL --max-time 900 -H @"$tmp/h" -H "Accept: application/vnd.github+json" -o "$tmp/a.zip" \
+    "https://api.github.com/repos/$builder/actions/artifacts/$id/zip"
+  rm -f "$tmp/h"
+  python3 -c "import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" "$tmp/a.zip" "$tmp/x"
+  for f in "$tmp"/x/*.enc; do
+    [ -e "$f" ] || continue
+    K=$key openssl enc -d -aes-256-cbc -md sha256 -pbkdf2 -iter 100000 -in "$f" -out "${f%.enc}" -pass env:K
+    rm "$f"
+  done
+  while read -r sum size name; do
+    [ -n "$name" ] || continue
+    [ "$(sha256sum "$tmp/x/$name" | cut -d" " -f1)" = "$sum" ] || { echo "$name: not the file the run built"; exit 1; }
+  done < "$tmp/sums"
+else
+  tar xf - -C "$tmp/x"
+fi
+dest=$HOME/v15-reports/symbols/$app/$build
+for d in "$HOME/v15-reports" "$HOME/v15-reports/symbols" "$HOME/v15-reports/symbols/$app" "$dest"; do
+  [ -d "$d" ] || mkdir -m 700 "$d"
+done
+n=0
+for f in "$tmp"/x/*; do
+  [ -f "$f" ] || continue
+  name=${f##*/}
+  case "$name" in *[!A-Za-z0-9._-]*) echo "skipped $name: not a plain name"; continue ;; esac
+  if [ -e "$dest/$name" ]; then
+    cmp -s "$f" "$dest/$name" || { echo "$dest/$name is there with other content: kept"; continue; }
+  else
+    cp "$f" "$dest/$name"
+  fi
+  n=$((n + 1))
+done
+echo "symbols: $n file(s) in $dest"'
+case "$SYM_REMOTE" in *\'*) die "SYM_REMOTE holds a single quote (it goes to ssh inside them)" ;; esac
+archive_symbols() {
+  [ "$SYMBOLS" = 1 ] && [ "$DRY" != 1 ] || return 0
+  local p r id job sums dir
+  for p in $PLATFORMS; do
+    [ -n "$(cfg "(c.release.$p && c.release.$p.symbols || []).join(' ')")" ] || continue
+    [ -f "$WORK/symbols-done-$p" ] && continue
+    r=$(run_of "$p")
+    [ -n "$r" ] || continue
+    if [ "$r" = local ]; then
+      dir="$WORK/local-$p/symbols"
+      [ -d "$dir" ] || dir="$top/state/release/$BUILD/local-$p/symbols"
+      [ -n "$(ls -A "$dir" 2>/dev/null)" ] || { say "warning: $p: no symbols were built here"; continue; }
+      tar cf - -C "$dir" . | ssh "$REMOTE" "bash -c '$SYM_REMOTE' v15-symbols tar $APP $BUILD - -" \
+        && touch "$WORK/symbols-done-$p" || say "warning: $p: the symbols didn't reach $REMOTE (BUILD=$BUILD SYMBOLS=1 retries)"
+      continue
+    fi
+    id=$(_v15_gh api "repos/$V15_BUILDER/actions/runs/$r/artifacts" \
+      -q ".artifacts[] | select(.name == \"$p-symbols\" and (.expired | not)) | .id" 2>/dev/null | tr -d '\r' | head -1 || true)
+    case "$id" in '' | *[!0-9]*) say "warning: $p: run $r has no $p-symbols artifact (expired after a day, or the build made none)"; continue ;; esac
+    job=$(_v15_gh run view "$r" --repo "$V15_BUILDER" --json jobs -q ".jobs[] | select(.name == \"$p\") | .databaseId" 2>/dev/null | tr -d '\r' | tail -1 || true)
+    sums=$(_v15_gh run view "$r" --repo "$V15_BUILDER" --job "$job" --log 2>/dev/null | grep -oE 'v15-sym [0-9a-f]{64} [0-9]+ [A-Za-z0-9._-]+$' | sed 's/^v15-sym //' || true)
+    [ -n "$sums" ] || { say "warning: $p: no v15-sym lines in run $r's log"; continue; }
+    say "$p: symbols → $REMOTE:~/v15-reports/symbols/$APP/$BUILD/ (fetched there from run $r)"
+    { gh auth token; tr -d '\r\n' < "$ART"; echo; echo "$sums"; } \
+      | ssh "$REMOTE" "bash -c '$SYM_REMOTE' v15-symbols run $APP $BUILD $id $V15_BUILDER" \
+      && touch "$WORK/symbols-done-$p" || say "warning: $p: the symbols didn't reach $REMOTE (BUILD=$BUILD SYMBOLS=1 retries)"
+  done
+}
 
 # ── preflight: verifies all items before the build begins ─────────────────
 problems=()
@@ -239,11 +327,10 @@ echo "== $APP $VERSION, build $BUILD, from ${SHA::7}$([ "$DRY" = 1 ] && echo ", 
 # which expire after a day)
 live=1
 for pull in $PULLS; do [ -f "$WORK/live-$(pull_name "$pull")" ] || live=0; done
-[ "$DRY" = 1 ] || [ "$live" = 0 ] || { say "build $BUILD is live already"; exit 0; }
+[ "$DRY" = 1 ] || [ "$live" = 0 ] || { say "build $BUILD is live already"; archive_symbols; exit 0; }
 
 # ── build ──────────────────────────────────────────────────────────────────
 have_files() { local f; for f in $(files_of "$1"); do [ -f "$FILES/$f" ] || return 1; done; }
-run_of() { cat "$WORK/run-$1" 2>/dev/null || true; }
 need=""
 for p in $PLATFORMS; do have_files "$p" || need="$need $p"; done
 if [ "$LOCAL" = 1 ]; then
@@ -502,6 +589,7 @@ for pull in $ready; do
   touch "$WORK/live-$name"
 done
 
+archive_symbols
 # older builds' folders are removed (the newest 3 stay)
 ls -d "$STATE/release"/*/ 2>/dev/null | sort -r | tail -n +4 | xargs -r rm -rf
 [ -z "$waiting" ] || { say "released, but not:$waiting (BUILD=$BUILD resumes it)"; exit 3; }

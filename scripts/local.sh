@@ -53,11 +53,18 @@ if [ -z "$(j "$cfg" "c['$platform'] && 'y'")" ]; then
   (cd "$dir" && V15_BUILD_ID=$build cargo build --release --locked -p "$pkg" ${features:+--features "$features"}) > "$work/build.log" 2>&1 \
     || { grep -E "^error" "$work/build.log" | head -20; exit 1; }
   cp "$CARGO_TARGET_DIR/release/$exe" "$out/"
+  # its symbols (release.sh's way), in $work/symbols for publish.sh's SYMBOLS=1
+  for f in $(j "$cfg" '(c.release && c.release.windows && c.release.windows.symbols) || []'); do
+    case "$f" in *[!A-Za-z0-9._-]*) echo "local: symbols: names, not paths: $f"; continue ;; esac
+    if [ -f "$CARGO_TARGET_DIR/release/$f" ]; then mkdir -p "$work/symbols"; cp "$CARGO_TARGET_DIR/release/$f" "$work/symbols/"
+    else echo "local: warning: no target/release/$f (symbols)"; fi
+  done
 else
   # a platform section: its "build" commands, in the order the builder
   # executes them
   V15_CMDS=$(j "$cfg" "c['$platform'].build || []") \
   V15_FILES=$(j "$cfg" "(c.release && c.release['$platform'] && c.release['$platform'].files) || c['$platform'].outputs || []") \
+  V15_SYMBOLS=$(j "$cfg" "(c.release && c.release['$platform'] && c.release['$platform'].symbols) || []") \
     PLATFORM=$platform V15_TOP="$work" V15_SRC="$work/src" V15_OUT="$out" V15_BUILD_ID=$build \
     bash "$here/run.sh" build
 fi

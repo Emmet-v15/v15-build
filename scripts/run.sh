@@ -69,6 +69,18 @@ if [ "$mode" = build ]; then
     case "$f" in *[!A-Za-z0-9._-]*) echo "files: names, not paths: $f"; exit 1 ;; esac
     [ -f "$V15_OUT/$f" ] || { echo "::error::$PLATFORM: the build made no $f"; exit 1; }
   done
+  # its symbols ("release" → the platform → "symbols"), set aside in symbols/
+  # for their own artifact (publish.sh's SYMBOLS=1); a missing one only warns
+  syms=${V15_SYMBOLS-$(q '(.release[$p].symbols // [])[]')}
+  for f in $syms; do
+    case "$f" in *[!A-Za-z0-9._-]*) echo "::warning::symbols: names, not paths: $f"; continue ;; esac
+    if [ -f "$V15_OUT/$f" ]; then
+      mkdir -p "$top/symbols"
+      mv "$V15_OUT/$f" "$top/symbols/$f"
+    else
+      echo "::warning::$PLATFORM: the build made no $f (symbols)"
+    fi
+  done
   # only the release's files leave the runner
   for f in "$V15_OUT"/*; do
     case " $(echo $files) " in *" $(basename "$f") "*) ;; *) rm -rf "$f" ;; esac
