@@ -15,6 +15,8 @@
 #      and mentions the owner; the head passing closes it. A failure outside
 #      the app's own steps (a lost runner, a network fault in setup) runs
 #      once more first, as dispatch.sh does.
+# In an app's own builder repository (README.md, "Builders") its push.yml calls
+# ours, so this runs there: its runs, its issues.
 # The logs are public, and so is the issue: the app's name, the commit, the
 # failed jobs and steps and the failed steps' error lines, all of which the
 # run's own log shows.
@@ -74,7 +76,7 @@ while read -r repo sha branch <&3; do
       ;;
     *)
       jobs=$(gh run view "$id" --repo "$B" --json jobs \
-        -q '.jobs[] | [.name, (.conclusion // "-"), ([.steps[]? | select(.conclusion == "failure") | .name][0] // "-")] | @tsv' | tr -d '\r')
+        -q '.jobs[] | [(.name | sub("^.* / "; "")), (.conclusion // "-"), ([.steps[]? | select(.conclusion == "failure") | .name][0] // "-")] | @tsv' | tr -d '\r')
       infra=1
       while IFS=$'\t' read -r _ c step; do
         if [ "$c" = failure ] && app_step "$step"; then infra=0; fi

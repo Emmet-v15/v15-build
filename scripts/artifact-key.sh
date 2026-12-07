@@ -3,6 +3,8 @@
 # ARTIFACT_<REPO>) from the app's own key file, such as
 # state/build-artifacts.key. If the file is missing, it creates one
 # first.
+# V15_BUILDER=Emmet-v15/<builder>: an app's own builder repository
+# (README.md, "Builders").
 #   bash scripts/artifact-key.sh <repo> <key file>
 set -euo pipefail
 repo="${1:?usage: artifact-key.sh <repo> <key file>}"
@@ -16,4 +18,4 @@ if [ ! -f "$file" ]; then
   openssl rand -base64 48 | tr -d '\r\n' > "$file"
 fi
 tr -d '\r\n' < "$file" | gh secret set "ARTIFACT_$(echo "$repo" | tr 'a-z.-' 'A-Z__')" --repo "$builder"
-echo "$repo: artifact key set"
+echo "$repo: artifact key set on ${builder#*/}"

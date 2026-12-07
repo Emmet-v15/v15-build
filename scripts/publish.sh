@@ -46,6 +46,8 @@ source "$here/dispatch.sh"
 cd "${1:?usage: publish.sh <app repo>}"
 cd "$(git rev-parse --show-toplevel)"
 top=$PWD
+# the app's builder: "builder" in its ops/build.json (README.md, "Builders")
+V15_BUILDER=$(v15_builder)
 DRY="${DRY:-0}"
 LOCAL="${LOCAL:-0}"
 REMOTE="${REMOTE:-empire}"
@@ -181,7 +183,7 @@ archive_symbols() {
     id=$(_v15_gh api "repos/$V15_BUILDER/actions/runs/$r/artifacts" \
       -q ".artifacts[] | select(.name == \"$p-symbols\" and (.expired | not)) | .id" 2>/dev/null | tr -d '\r' | head -1 || true)
     case "$id" in '' | *[!0-9]*) say "warning: $p: run $r has no $p-symbols artifact (expired after a day, or the build made none)"; continue ;; esac
-    job=$(_v15_gh run view "$r" --repo "$V15_BUILDER" --json jobs -q ".jobs[] | select(.name == \"$p\") | .databaseId" 2>/dev/null | tr -d '\r' | tail -1 || true)
+    job=$(_v15_gh run view "$r" --repo "$V15_BUILDER" --json jobs -q ".jobs[] | select((.name | sub(\"^.* / \"; \"\")) == \"$p\") | .databaseId" 2>/dev/null | tr -d '\r' | tail -1 || true)
     sums=$(_v15_gh run view "$r" --repo "$V15_BUILDER" --job "$job" --log 2>/dev/null | grep -oE 'v15-sym [0-9a-f]{64} [0-9]+ [A-Za-z0-9._-]+$' | sed 's/^v15-sym //' || true)
     [ -n "$sums" ] || { say "warning: $p: no v15-sym lines in run $r's log"; continue; }
     say "$p: symbols → $REMOTE:~/v15-reports/symbols/$APP/$BUILD/ (fetched there from run $r)"
@@ -294,6 +296,19 @@ for pull in $PULLS; do
   elif [ "$(printf '%s' "$live" | node -e 'console.log(JSON.stringify(JSON.parse(require("fs").readFileSync(0,"utf8"))))')" != "$(node -e 'console.log(JSON.stringify(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"))))' "$pull")" ]; then
     warn+=("$REMOTE's /etc/release-pull/$name.json differs from $pull (empire's is what installs; reinstall it with v15-kit's ops/release-pull/install.sh)")
   fi
+  # the server fetches the run's files from the config's "builder" (default
+  # v15-build): it must be the app's
+  if [ "$FROM_BUILDER" = 1 ]; then
+    pb=$(j "$pull" 'c.builder || "Emmet-v15/v15-build"')
+    [ "$pb" = "$V15_BUILDER" ] || problem "$pull: \"builder\" is $pb, the app's is $V15_BUILDER (ops/build.json): set \"builder\": \"$V15_BUILDER\" in it"
+    if [ -n "$live" ]; then
+      lb=$(printf '%s' "$live" | node -e 'const c=JSON.parse(require("fs").readFileSync(0,"utf8"));console.log(c.builder||"Emmet-v15/v15-build")' | tr -d '\r')
+      if [ "$lb" != "$V15_BUILDER" ]; then
+        msg="$REMOTE's /etc/release-pull/$name.json fetches from $lb, the app builds on $V15_BUILDER: bash ../v15-kit/ops/release-pull/install.sh $REMOTE $pull"
+        if [ "$DRY" = 1 ]; then warn+=("$msg"); else problem "$msg"; fi
+      fi
+    fi
+  fi
 done
 
 if [ "$LOCAL" = 1 ]; then
@@ -321,6 +336,13 @@ if [ -f "$WORK/sha" ] && [ "$(cat "$WORK/sha")" != "$SHA" ]; then
   die "build $BUILD was made from $(cut -c1-7 "$WORK/sha"), not ${SHA::7}: a new build (no BUILD) or check out that commit"
 fi
 echo "$SHA" > "$WORK/sha"
+# a resumed build's runs are on the builder it started on (a build from before
+# builders were per app has no record: v15-build)
+if [ -f "$WORK/builder" ] || ls "$WORK"/run-* > /dev/null 2>&1; then
+  was=$(cat "$WORK/builder" 2>/dev/null || echo Emmet-v15/v15-build)
+  [ "$was" = "$V15_BUILDER" ] || die "build $BUILD ran on $was, not $V15_BUILDER: finish it there (V15_BUILDER=$was BUILD=$BUILD) or start a new build (no BUILD)"
+fi
+echo "$V15_BUILDER" > "$WORK/builder"
 [ "$PUSH" = 0 ] || git push -q origin main || die "git push failed"
 echo "== $APP $VERSION, build $BUILD, from ${SHA::7}$([ "$DRY" = 1 ] && echo ", dry run")$([ "$LOCAL" = 1 ] && echo ", built here") =="
 # (a resumed build that is live already needs nothing, not even its builder files,

@@ -12,11 +12,14 @@ name: push
 # closes it. scripts/status.sh shows each app's last checked commit.
 #
 #   gh workflow run push.yml --repo Emmet-v15/v15-build            now
-#   gh workflow run push.yml --repo Emmet-v15/v15-build -f repos=sin -f branch=x
+#   gh workflow run push.yml --repo Emmet-v15/v15-build -f repos=zerodisk -f branch=x
 #
 # An app is one step below (and its KEY_<APP>, scripts/add-repo.sh). Not
 # v15-notify (its host is the kit's now, released from v15-kit) nor zerorouter
-# (archived, merged into zeronetwork).
+# (archived, merged into zeronetwork), nor an app with its own builder
+# repository (README.md, "Builders": star3, sin): that repository's push.yml
+# calls this one with its app and key (workflow_call), so the app's push
+# checks, their runs and their issues are there, beside its other runs.
 
 on:
   schedule:
@@ -29,6 +32,22 @@ on:
       branch:
         description: the branch to check (main)
         default: main
+  # From an app's own builder repository: its one app, read with KEY (the
+  # steps below go by the repository: here every app's step, there "app")
+  workflow_call:
+    inputs:
+      app:
+        type: string
+        required: true
+      branch:
+        type: string
+        default: main
+      repos:
+        type: string
+        default: ''
+    secrets:
+      KEY:
+        required: true
 
 permissions:
   actions: write
@@ -46,72 +65,88 @@ jobs:
     env:
       BRANCH: ${{ inputs.branch || 'main' }}
     steps:
+      # This repository at the commit the run uses: a run here, its own; a
+      # run of an app's builder repository, the commit of this one it called
+      - name: builder
+        id: builder
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          repo=Emmet-v15/v15-build
+          sha=$GITHUB_SHA
+          if [ "$GITHUB_REPOSITORY" != "$repo" ]; then
+            sha=""
+            for n in 1 2 3; do
+              sha=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+                --jq "[.referenced_workflows[]? | select(.path | startswith(\"$repo/.github/workflows/push.yml@\")) | .sha][0] // \"\"") && [ -n "$sha" ] && break
+              sleep $((n * 10))
+            done
+          fi
+          case "$sha" in *[!0-9a-f]* | '') echo "::error::the run names no commit of $repo"; exit 1 ;; esac
+          { echo "repo=$repo"; echo "sha=$sha"; } >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
+          repository: ${{ steps.builder.outputs.repo }}
+          ref: ${{ steps.builder.outputs.sha }}
           path: builder
           persist-credentials: false
-      - name: star3
-        if: github.event_name != 'workflow_dispatch' || inputs.repos == '' || contains(format(',{0},', inputs.repos), ',star3,')
+      # an app's own builder repository: its app alone
+      - name: app
+        if: github.repository != 'Emmet-v15/v15-build'
         env:
-          REPO: star3
-          KEY: ${{ secrets.KEY_STAR3 }}
-        run: bash builder/scripts/source.sh head
-      - name: sin
-        if: github.event_name != 'workflow_dispatch' || inputs.repos == '' || contains(format(',{0},', inputs.repos), ',sin,')
-        env:
-          REPO: sin
-          KEY: ${{ secrets.KEY_SIN }}
+          REPO: ${{ inputs.app }}
+          KEY: ${{ secrets.KEY }}
         run: bash builder/scripts/source.sh head
       - name: zeronetwork
-        if: github.event_name != 'workflow_dispatch' || inputs.repos == '' || contains(format(',{0},', inputs.repos), ',zeronetwork,')
+        if: github.repository == 'Emmet-v15/v15-build' && (github.event_name != 'workflow_dispatch' || inputs.repos == '' || contains(format(',{0},', inputs.repos), ',zeronetwork,'))
         env:
           REPO: zeronetwork
           KEY: ${{ secrets.KEY_ZERONETWORK }}
         run: bash builder/scripts/source.sh head
       - name: zerodisk
-        if: github.event_name != 'workflow_dispatch' || inputs.repos == '' || contains(format(',{0},', inputs.repos), ',zerodisk,')
+        if: github.repository == 'Emmet-v15/v15-build' && (github.event_name != 'workflow_dispatch' || inputs.repos == '' || contains(format(',{0},', inputs.repos), ',zerodisk,'))
         env:
           REPO: zerodisk
           KEY: ${{ secrets.KEY_ZERODISK }}
         run: bash builder/scripts/source.sh head
       - name: zeromemory
-        if: github.event_name != 'workflow_dispatch' || inputs.repos == '' || contains(format(',{0},', inputs.repos), ',zeromemory,')
+        if: github.repository == 'Emmet-v15/v15-build' && (github.event_name != 'workflow_dispatch' || inputs.repos == '' || contains(format(',{0},', inputs.repos), ',zeromemory,'))
         env:
           REPO: zeromemory
           KEY: ${{ secrets.KEY_ZEROMEMORY }}
         run: bash builder/scripts/source.sh head
       - name: mars
-        if: github.event_name != 'workflow_dispatch' || inputs.repos == '' || contains(format(',{0},', inputs.repos), ',mars,')
+        if: github.repository == 'Emmet-v15/v15-build' && (github.event_name != 'workflow_dispatch' || inputs.repos == '' || contains(format(',{0},', inputs.repos), ',mars,'))
         env:
           REPO: mars
           KEY: ${{ secrets.KEY_MARS }}
         run: bash builder/scripts/source.sh head
       - name: v15-kit
-        if: github.event_name != 'workflow_dispatch' || inputs.repos == '' || contains(format(',{0},', inputs.repos), ',v15-kit,')
+        if: github.repository == 'Emmet-v15/v15-build' && (github.event_name != 'workflow_dispatch' || inputs.repos == '' || contains(format(',{0},', inputs.repos), ',v15-kit,'))
         env:
           REPO: v15-kit
           KEY: ${{ secrets.KEY_V15_KIT }}
         run: bash builder/scripts/source.sh head
       - name: vague-plans
-        if: github.event_name != 'workflow_dispatch' || inputs.repos == '' || contains(format(',{0},', inputs.repos), ',vague-plans,')
+        if: github.repository == 'Emmet-v15/v15-build' && (github.event_name != 'workflow_dispatch' || inputs.repos == '' || contains(format(',{0},', inputs.repos), ',vague-plans,'))
         env:
           REPO: vague-plans
           KEY: ${{ secrets.KEY_VAGUE_PLANS }}
         run: bash builder/scripts/source.sh head
       - name: bulletproof-vpn
-        if: github.event_name != 'workflow_dispatch' || inputs.repos == '' || contains(format(',{0},', inputs.repos), ',bulletproof-vpn,')
+        if: github.repository == 'Emmet-v15/v15-build' && (github.event_name != 'workflow_dispatch' || inputs.repos == '' || contains(format(',{0},', inputs.repos), ',bulletproof-vpn,'))
         env:
           REPO: bulletproof-vpn
           KEY: ${{ secrets.KEY_BULLETPROOF_VPN }}
         run: bash builder/scripts/source.sh head
       - name: popcorn4
-        if: github.event_name != 'workflow_dispatch' || inputs.repos == '' || contains(format(',{0},', inputs.repos), ',popcorn4,')
+        if: github.repository == 'Emmet-v15/v15-build' && (github.event_name != 'workflow_dispatch' || inputs.repos == '' || contains(format(',{0},', inputs.repos), ',popcorn4,'))
         env:
           REPO: popcorn4
           KEY: ${{ secrets.KEY_POPCORN4 }}
         run: bash builder/scripts/source.sh head
       - name: Infinicord
-        if: github.event_name != 'workflow_dispatch' || inputs.repos == '' || contains(format(',{0},', inputs.repos), ',Infinicord,')
+        if: github.repository == 'Emmet-v15/v15-build' && (github.event_name != 'workflow_dispatch' || inputs.repos == '' || contains(format(',{0},', inputs.repos), ',Infinicord,'))
         env:
           REPO: Infinicord
           KEY: ${{ secrets.KEY_INFINICORD }}

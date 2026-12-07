@@ -24,8 +24,9 @@ function Invoke-Script([string]$Script, [string[]]$ArgList) {
 function Invoke-Check {
     if (-not $Rest) { 'check: name the app (its folder beside this repo)'; exit 1 }
     $app = $Rest[0]
-    $line = 'source scripts/dispatch.sh && sha=$(cd "../$1" && git fetch -q origin main && git rev-parse origin/main) ' +
-            '&& repo=$(cd "../$1" && git remote get-url origin | sed -E "s#\.git$##; s#.*[/:]##") && v15_build "$repo" "$sha"'
+    # (in the app's folder: v15_build reads its builder from the app's ops/build.json)
+    $line = 'source scripts/dispatch.sh && cd "../$1" && git fetch -q origin main && sha=$(git rev-parse origin/main) ' +
+            '&& repo=$(git remote get-url origin | sed -E "s#\.git$##; s#.*[/:]##") && v15_build "$repo" "$sha"'
     if ($WhatIfPreference) { "What if: $bash -c '$line' _ $app"; return }
     Push-Location $root
     try {

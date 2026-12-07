@@ -4,7 +4,10 @@ The public builder (`Emmet-v15/v15-build`) for the owner's private apps: GitHub'
 runners check and build each app from its `ops/build.json` (`.github/workflows/build.yml`),
 the push poller checks every new commit on an app's main (`push.yml`), and the scripts here
 are the one way every app tests (`scripts/test.sh`), benchmarks (`scripts/bench.sh`) and
-releases (`scripts/publish.sh`). [README.md](README.md) is the full reference.
+releases (`scripts/publish.sh`). star3 and sin run the same workflows from builder
+repositories of their own (`Emmet-v15/v15-build-star`, `Emmet-v15/v15-build-sin`, named by
+`"builder"` in their `ops/build.json`), each a thin caller of this one's, for a 10 GB cache
+of their own (README.md, "Builders"). [README.md](README.md) is the full reference.
 
 ## Commands
 
@@ -24,7 +27,8 @@ commands, `-WhatIf` prints what one would run. Each runs a script here in Git Ba
 ## Live
 
 - The workflows run on GitHub: `build.yml` only by `workflow_dispatch` (from `dispatch.sh`),
-  `push.yml` every 10 minutes. A push to main here changes every app's next run.
+  `push.yml` every 10 minutes. A push to main here changes every app's next run, the
+  apps' own builders included (they call this repository's workflows at `@main`).
 - Releases install on empire through each app's release-pull config (v15-kit's
   `ops/release-pull`); symbols (on by default) in empire's
   `~/v15-reports/symbols/` (README.md, "Symbols").

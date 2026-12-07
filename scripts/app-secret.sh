@@ -2,6 +2,8 @@
 # Sets one of the app's own secrets (ops/build.json "secrets", "mask",
 # "keychain"), NAME_<APP>, from a local file or stdin; it is never printed.
 # --base64 stores the file base64-encoded (a .p12).
+# V15_BUILDER=Emmet-v15/<builder>: an app's own builder repository
+# (README.md, "Builders").
 #   bash scripts/app-secret.sh <app repo> <NAME> <file> [--base64]
 #   printf %s value | bash scripts/app-secret.sh <app repo> <NAME> -
 set -euo pipefail
@@ -20,4 +22,4 @@ else
   # (a trailing line break is not part of a password)
   tr -d '\r\n' < "$file" | gh secret set "$secret" --repo "$builder"
 fi
-echo "$app: secret $secret set"
+echo "$app: secret $secret set on ${builder#*/}"

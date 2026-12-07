@@ -18,14 +18,36 @@
 # 120) before cancellation. Infrastructure failures—such as a lost runner,
 # timeout, or network fault during setup—trigger a single rerun; failing
 # checks or builds do not. V15_BUILDER_REF executes the workflow from another
-# builder branch (for testing).
+# branch of the builder (for testing).
+#
+# The builder is the app's "builder" in its ops/build.json (README.md,
+# "Builders"; default Emmet-v15/v15-build). v15_build reads it from the
+# checkout it runs in when that checkout is the app, and sets V15_BUILDER,
+# which the other functions use; publish.sh sets it from the app the same
+# way. A V15_BUILDER set before this file is sourced is used for every app.
+#   v15_builder [dir]               the builder of the app checked out at dir
+#                                   (default here)
 
-V15_BUILDER="${V15_BUILDER:-Emmet-v15/v15-build}"
+_V15_DEFAULT_BUILDER=Emmet-v15/v15-build
+_V15_FIXED_BUILDER="${V15_BUILDER:-}"
+V15_BUILDER="${V15_BUILDER:-$_V15_DEFAULT_BUILDER}"
+
+v15_builder() {
+  local top b=""
+  [ -z "$_V15_FIXED_BUILDER" ] || { echo "$_V15_FIXED_BUILDER"; return 0; }
+  top=$(git -C "${1:-.}" rev-parse --show-toplevel 2> /dev/null) || top=""
+  if [ -n "$top" ] && [ -f "$top/ops/build.json" ]; then
+    b=$(tr -d '\r\n' < "$top/ops/build.json" | grep -oE '"builder"[[:space:]]*:[[:space:]]*"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+"' \
+      | head -1 | sed -E 's/.*"([^"]+)"$/\1/')
+  fi
+  echo "${b:-$_V15_DEFAULT_BUILDER}"
+}
 
 _v15_jobs() {
-  # name, conclusion, and first failed step of each job
+  # name (in an app's own builder, whose build.yml calls ours, without its
+  # "<job> / "), conclusion, and first failed step of each job
   gh run view "$1" --repo "$V15_BUILDER" --json jobs \
-    -q '.jobs[] | [.name, (.conclusion // ""), ([.steps[]? | select(.conclusion == "failure") | .name][0] // "")] | @tsv' | tr -d '\r'
+    -q '.jobs[] | [(.name | sub("^.* / "; "")), (.conclusion // ""), ([.steps[]? | select(.conclusion == "failure") | .name][0] // "")] | @tsv' | tr -d '\r'
 }
 
 # Steps that fail due to the app itself—such as its checks, its build, or
@@ -50,6 +72,10 @@ _v15_gh() {
 v15_build() {
   local repo="$1" sha="$2" build="${3:-}" platforms="${4:-}" nonce cache=false deadline started status retried=0 line name concl step infra
   nonce="$(date +%s)$RANDOM$RANDOM"
+  # the app's own builder, when this checkout is the app
+  if [ "$(git remote get-url origin 2> /dev/null | sed -E 's#\.git$##; s#.*[/:]##' | tr 'A-Z' 'a-z')" = "$(echo "$repo" | tr 'A-Z' 'a-z')" ]; then
+    V15_BUILDER=$(v15_builder)
+  fi
   # The build cache is saved exclusively from main's commits and
   # releases.
   [ "$(git rev-parse -q --verify origin/main 2>/dev/null)" = "$sha" ] && cache=true
@@ -104,7 +130,7 @@ v15_build() {
 
 v15_build_sums() {
   local run="$1" platform="$2" job
-  job=$(_v15_gh run view "$run" --repo "$V15_BUILDER" --json jobs -q ".jobs[] | select(.name == \"$platform\") | .databaseId" | tr -d '\r' | tail -1)
+  job=$(_v15_gh run view "$run" --repo "$V15_BUILDER" --json jobs -q ".jobs[] | select((.name | sub(\"^.* / \"; \"\")) == \"$platform\") | .databaseId" | tr -d '\r' | tail -1)
   [ -n "$job" ] || return 1
   _v15_gh run view "$run" --repo "$V15_BUILDER" --job "$job" --log 2>/dev/null | grep -oE 'v15-sum [0-9a-f]{64} [0-9]+ [A-Za-z0-9._-]+$' | sed 's/^v15-sum //'
 }

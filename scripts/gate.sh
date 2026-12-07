@@ -3,7 +3,9 @@
 # for checks this builder has passed already (build.yml):
 #
 #   gate.sh plan   the plan job, with MATRIX (source.sh plan), REPO, REF,
-#                  BUILD and GH_TOKEN (actions: read): the build job's
+#                  BUILD, BUILDER and BUILDER_SHA (this repository and the
+#                  commit of it the run uses) and GH_TOKEN (actions: read):
+#                  the build job's
 #                  matrix. A check run's jobs check ("part": "check"). A
 #                  release's platform builds ("part": "build", job
 #                  "<platform>") with its checks beside it, at the same time
@@ -18,6 +20,9 @@
 #                  with PLATFORM, CHECKED and GH_TOKEN (actions: read): when
 #                  CHECKED is empty, waits for this run's "<platform> check"
 #                  job and fails unless it passed.
+# Runs in the run's repository: here, or an app's own builder (README.md,
+# "Builders"), whose jobs are named "<its job> / <ours>": names are compared
+# without that prefix.
 set -euo pipefail
 B="$GITHUB_REPOSITORY"
 retry() {
@@ -38,14 +43,20 @@ case "${1:-}" in
       # runs of this builder commit titled "<repo> <ref>[ release] <nonce>",
       # newest first: a job "<platform>" or "<platform> check" whose "check"
       # step succeeded
+      # (a run here is at the builder's commit; a run in an app's own
+      # builder repository names the commit of this one that it called)
       found='{}'
-      if [ ${#REF} = 40 ] && [ -z "${REF//[0-9a-f]/}" ]; then
-        runs=$(retry gh api "repos/$B/actions/workflows/build.yml/runs?head_sha=$GITHUB_SHA&per_page=100" \
-          --jq ".workflow_runs[] | select(.id != $GITHUB_RUN_ID and (.display_title | startswith(\"$REPO $REF \"))) | .id" \
+      sha="${BUILDER_SHA:-$GITHUB_SHA}"
+      if [ ${#REF} = 40 ] && [ -z "${REF//[0-9a-f]/}" ] && [ ${#sha} = 40 ] && [ -z "${sha//[0-9a-f]/}" ]; then
+        q=""
+        [ "$B" != "${BUILDER:-$B}" ] || q="head_sha=$sha&"
+        runs=$(retry gh api "repos/$B/actions/workflows/build.yml/runs?${q}per_page=100" \
+          --jq ".workflow_runs[] | select(.id != $GITHUB_RUN_ID and (.display_title | startswith(\"$REPO $REF \"))
+            and (.head_sha == \"$sha\" or any(.referenced_workflows[]?; .sha == \"$sha\"))) | .id" \
           | head -10) || runs=""
         for id in $runs; do
           names=$(retry gh api "repos/$B/actions/runs/$id/jobs?per_page=100" \
-            --jq '.jobs[] | select(any(.steps[]?; .name == "check" and .conclusion == "success")) | .name') || continue
+            --jq '.jobs[] | select(any(.steps[]?; .name == "check" and .conclusion == "success")) | .name | sub("^.* / "; "")') || continue
           while IFS= read -r name; do
             [ -n "$name" ] || continue
             found=$(jq -c --arg p "${name% check}" --arg id "$id" 'if has($p) then . else .[$p] = $id end' <<< "$found")
@@ -73,7 +84,7 @@ case "${1:-}" in
     misses=0
     while :; do
       s=$(retry gh api "repos/$B/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" \
-        --jq ".jobs[] | select(.name == \"$name\") | .status + \" \" + (.conclusion // \"\")" | tr -d '\r' | tail -1) || s=""
+        --jq ".jobs[] | select((.name | sub(\"^.* / \"; \"\")) == \"$name\") | .status + \" \" + (.conclusion // \"\")" | tr -d '\r' | tail -1) || s=""
       case "$s" in
         "completed success") echo "$PLATFORM: checks passed (job \"$name\")"; exit 0 ;;
         completed*) echo "::error::$PLATFORM: the checks did not pass (job \"$name\", ${s#completed }): nothing leaves the runner"; exit 1 ;;

@@ -18,7 +18,9 @@ steps output only error lines. Release files are encrypted with the app's
 key, kept for one day, and their sha256 and size are printed in the log
 (`v15-sum` lines), so a build is signed and compared without downloading it.
 A Windows exe also gets its brotli copy, `<exe>.br`, made on the runner. Runner
-images and actions are pinned (images by name, actions by commit).
+images and actions are pinned (images by name, actions by commit). Some apps
+run this workflow from a builder repository of their own, for its own cache
+([Builders](#builders)).
 
 On this PC, `.\v15-build.ps1 <command>` in PowerShell runs the scripts through
 Git Bash (alone it lists them; `-WhatIf` prints what one would run):
@@ -154,10 +156,11 @@ runs of main's commits and releases so branches never overwrite main's.
 Checks are cached on Windows only (the job with the tests, the longest);
 elsewhere a check is a `cargo check`, shorter than the build beside it. The
 key leaves out the app's own version, so a release restores the previous
-one's cache whole and saves nothing unless a dependency changed. All apps
-share 10 GB of cache: after a run that saved, its `prune` job keeps only the
-newest of each (build, checks, folder) for that app and platform, and GitHub
-drops the least recently used beyond that. Checks and tests build with
+one's cache whole and saves nothing unless a dependency changed. The apps on
+a builder share its 10 GB of cache (an app with its own builder has that
+one's to itself, [Builders](#builders)): after a run that saved, its `prune`
+job keeps only the newest of each (build, checks, folder) for that app and
+platform, and GitHub drops the least recently used beyond that. Checks and tests build with
 `CARGO_INCREMENTAL=0` and `CARGO_PROFILE_DEV_DEBUG=line-tables-only`
 (smaller and faster; backtraces keep files and lines); release profiles are
 the app's own. Push checks (cache `none`) neither restore nor save any of it.
@@ -174,6 +177,9 @@ bash scripts/app-secret.sh myapp MAC_CERT ../myapp/state/mac-signing.p12 --base6
 bash scripts/app-secret.sh myapp MAC_CERT_PASSWORD ../myapp/state/mac-signing.pw
 ```
 
+For an app with its own builder, the same with `V15_BUILDER=Emmet-v15/<its
+builder>` set ([Builders](#builders)).
+
 Checks, run from the app's `scripts/ci.sh`:
 
 ```bash
@@ -185,8 +191,66 @@ v15_build myapp "$(git rev-parse HEAD)" || exit 1
 (up to `V15_DEADLINE` minutes, default 120, then cancels it) and reruns its
 failed jobs once only if the failure was due to infrastructure issues (a
 lost runner, a timeout, or a network fault during setup), not if a check or
-the build failed. `V15_BUILDER_REF=<branch>` executes this repository's
-workflow from a branch.
+the build failed. `V15_BUILDER_REF=<branch>` executes the builder's
+workflow from a branch (for an app with its own builder, that repository's
+branch).
+
+## Builders
+
+Each GitHub repository has its own 10 GB of Actions cache; what runs at once
+(20 jobs, 5 of them macOS, on the free plan) is the account's, shared by every
+builder. The two apps whose caches crowded the others out have a builder
+repository of their own, public like this one:
+
+| app | builder |
+|---|---|
+| star3 | `Emmet-v15/v15-build-star` |
+| sin | `Emmet-v15/v15-build-sin` |
+
+The build logic stays here. Each builder holds two thin workflows that call
+this repository's (`workflow_call`, at `@main`, so a push to main here changes
+their next runs too):
+
+- `build.yml`: dispatched as this one is (the same inputs and run name),
+  it calls ours with the app's secrets passed one by one by name (never all
+  of them); ours declares those names (`workflow_call` → `secrets`), and
+  each step still reads only the one it needs. Its runs, caches, artifacts
+  and `prune` are that repository's. Every job checks out this repository at
+  the commit the run called (the run's `referenced_workflows`, the plan job's
+  `builder` step), not the builder's own files. Its jobs are named
+  `build / windows` and so on: the scripts compare names without the prefix.
+- `push.yml`: calls ours every 10 minutes with its app and that app's key
+  (`app`, secret `KEY`), so the app's push checks and their `push check:`
+  issues are in that repository; this one's `push.yml` leaves the app out.
+
+An app names its builder in `ops/build.json`, `"builder":
+"Emmet-v15/v15-build-star"` (default `Emmet-v15/v15-build`). `dispatch.sh`
+(`v15_build`, run in the app's checkout: its `ci.sh`, `.\v15-build.ps1
+check`), `publish.sh` and `status.sh` read it. The app's release-pull configs
+name it too (`"builder"`), since the server fetches the run's files from
+there; `publish.sh`'s preflight stops when a config, or empire's copy, names
+another (reinstall it with v15-kit's `ops/release-pull/install.sh`). A
+release resumed with `BUILD=<id>` stays on the builder it started on.
+
+Another one, in Git Bash while `gh` is signed in:
+
+```bash
+gh repo create Emmet-v15/v15-build-<name> --public
+# its build.yml and push.yml as v15-build-star's, with the app's name and
+# secrets; here, the app's secret names in build.yml's workflow_call secrets
+export V15_BUILDER=Emmet-v15/v15-build-<name>
+bash scripts/add-repo.sh myapp       # a deploy key of the builder's own
+bash scripts/add-repo.sh v15-kit     # (titled with its name: v15-build's stays)
+bash scripts/artifact-key.sh myapp ../myapp/state/build-artifacts.key
+gh api -X PUT repos/$V15_BUILDER/actions/permissions/workflow -f default_workflow_permissions=read -F can_approve_pull_request_reviews=false
+gh api -X PUT repos/$V15_BUILDER/actions/permissions/fork-pr-contributor-approval -f approval_policy=all_external_contributors
+```
+
+then `"builder"` in the app's `ops/build.json` and its release-pull configs,
+and the app's old caches here deleted (`gh cache delete <id> --repo
+Emmet-v15/v15-build`, the keys `v0-rust-<repo>-…` and `keep-<repo>-…`).
+GitHub turns a builder's scheduled `push.yml` off after 60 days without a
+commit to it: `status.sh` shows each poller and how to turn it back on.
 
 ## Push checks
 
@@ -198,7 +262,7 @@ build id: nothing is built for release, signed, kept or published), with
 no build cache, so it passes only as a clean runner builds it. When it
 finishes:
 
-- **fails**: an issue here, `push check: <app>`, mentions the owner (so
+- **fails**: an issue in the builder (here, or the app's own), `push check: <app>`, mentions the owner (so
   GitHub notifies them) with the commit, the failed jobs and steps, and the
   error lines; a later failure adds to it. A failure outside the app's own
   steps (a lost runner, a network fault in setup) runs once more first.
@@ -207,10 +271,12 @@ finishes:
 ```bash
 bash scripts/status.sh                     # each app's last checked commit and result
 gh workflow run push.yml --repo Emmet-v15/v15-build                      # poll now
-gh workflow run push.yml --repo Emmet-v15/v15-build -f repos=sin -f branch=wip   # a branch
+gh workflow run push.yml --repo Emmet-v15/v15-build -f repos=zerodisk -f branch=wip   # a branch
+gh workflow run push.yml --repo Emmet-v15/v15-build-sin -f branch=wip                # an app with its own builder
 ```
 
-An app is one step in `push.yml` (its name and `KEY_<APP>`). It polls rather
+An app is one step in `push.yml` (its name and `KEY_<APP>`), or its own
+builder's `push.yml` ([Builders](#builders)). It polls rather
 than reacting to a push: the apps' repositories are private and can't run
 Actions, git has no hook after a push, and a hook on this PC would miss
 pushes from anywhere else. GitHub turns a scheduled workflow off after 60
@@ -472,5 +538,6 @@ second off-site. `--list` shows the files it takes; folders named in
 with `gpg -d v15-keys-<date>.tar.gpg | tar -xf -` and copy back only what's
 lost: a lost key is restored, never remade.
 
-The repository requires approval for all outside collaborators on fork pull
-requests, so no outside workflow runs occur here.
+The repository, and each app's own builder, requires approval for all
+outside collaborators on fork pull requests, so no outside workflow runs
+occur here.

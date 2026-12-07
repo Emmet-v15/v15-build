@@ -16,6 +16,14 @@ name: build
 # external code from accessing keys. Since logs are public, steps output
 # only error lines.
 #
+# An app with its own builder repository ("builder" in its ops/build.json,
+# such as Emmet-v15/v15-build-star) runs this same workflow there: that
+# repository's build.yml is dispatched the same way and calls this one
+# (workflow_call), naming the app's secrets one by one, so its runs, caches
+# and artifacts are that repository's and the build logic stays here. Every
+# job runs this repository's scripts at the commit the run used (the plan
+# job's builder step).
+#
 # Because each action is pinned to a commit and each runner to an image, new
 # releases of either never alter a build without request.
 
@@ -42,6 +50,54 @@ on:
       nonce:
         description: set by scripts/dispatch.sh to find its run
         default: ''
+  # From an app's own builder repository (README.md, "Builders"): the same
+  # inputs, and the app's secrets by name. Only these reach this workflow
+  # there; a name an app doesn't use stays empty.
+  workflow_call:
+    inputs:
+      repo:
+        type: string
+        required: true
+      ref:
+        type: string
+        default: main
+      build:
+        type: string
+        default: ''
+      platforms:
+        type: string
+        default: ''
+      cache:
+        type: string
+        default: 'false'
+      nonce:
+        type: string
+        default: ''
+    secrets:
+      KEY_V15_KIT:
+        required: false
+      KEY_STAR3:
+        required: false
+      ARTIFACT_STAR3:
+        required: false
+      MAC_CERT_STAR3:
+        required: false
+      MAC_CERT_PASSWORD_STAR3:
+        required: false
+      PLUGIN_ID_STAR3:
+        required: false
+      PLUGIN_KEY_STAR3:
+        required: false
+      PLUGIN_REPO_STAR3:
+        required: false
+      KEY_SIN:
+        required: false
+      ARTIFACT_SIN:
+        required: false
+      RTX_KEY_SIN:
+        required: false
+      RTX_REPO_SIN:
+        required: false
 
 permissions:
   contents: read
@@ -75,9 +131,35 @@ jobs:
       actions: read
     outputs:
       matrix: ${{ steps.gate.outputs.matrix }}
+      builder: ${{ steps.builder.outputs.repo }}
+      builder_sha: ${{ steps.builder.outputs.sha }}
     steps:
+      # This repository and the commit of it the run uses, whose scripts
+      # every job runs: a run here, its own; a run of an app's builder
+      # repository, which calls this workflow (and whose own checkout would
+      # be that repository), the commit of this one that the run names
+      - name: builder
+        id: builder
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          repo=Emmet-v15/v15-build
+          sha=$GITHUB_SHA
+          if [ "$GITHUB_REPOSITORY" != "$repo" ]; then
+            sha=""
+            for n in 1 2 3; do
+              sha=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+                --jq "[.referenced_workflows[]? | select(.path | startswith(\"$repo/.github/workflows/build.yml@\")) | .sha][0] // \"\"") && [ -n "$sha" ] && break
+              sleep $((n * 10))
+            done
+          fi
+          case "$sha" in *[!0-9a-f]* | '') echo "::error::the run names no commit of $repo"; exit 1 ;; esac
+          { echo "repo=$repo"; echo "sha=$sha"; } >> "$GITHUB_OUTPUT"
+          echo "builder: $repo at ${sha:0:7}"
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
+          repository: ${{ steps.builder.outputs.repo }}
+          ref: ${{ steps.builder.outputs.sha }}
           path: builder
           persist-credentials: false
       - name: names
@@ -103,6 +185,8 @@ jobs:
           REF: ${{ inputs.ref }}
           BUILD: ${{ inputs.build }}
           MATRIX: ${{ steps.plan.outputs.matrix }}
+          BUILDER: ${{ steps.builder.outputs.repo }}
+          BUILDER_SHA: ${{ steps.builder.outputs.sha }}
           GH_TOKEN: ${{ github.token }}
         run: bash builder/scripts/gate.sh plan
 
@@ -135,6 +219,8 @@ jobs:
           try { Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop } catch { "Defender stays on" }
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
+          repository: ${{ needs.plan.outputs.builder }}
+          ref: ${{ needs.plan.outputs.builder_sha }}
           path: builder
           persist-credentials: false
       # each step gets only the secrets it needs, never every secret
@@ -364,7 +450,8 @@ jobs:
   # The build caches this run saved replace the ones they were made from:
   # each app × platform keeps its newest build cache and newest check cache
   # (and folder), so one app's history doesn't push the others out of the
-  # repository's 10 GB (scripts/prune.sh). Runs no app code.
+  # repository's 10 GB (scripts/prune.sh): this repository's, or the app's
+  # own builder's, where the run is. Runs no app code.
   prune:
     needs: [plan, build]
     if: always() && needs.plan.result == 'success' && (inputs.build != '' || inputs.cache == 'true')
@@ -376,6 +463,8 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
+          repository: ${{ needs.plan.outputs.builder }}
+          ref: ${{ needs.plan.outputs.builder_sha }}
           path: builder
           persist-credentials: false
           sparse-checkout: scripts
