@@ -95,7 +95,7 @@ section exists, the top-level `tools`, `package`, `exe`, `features`,
 | `runner` | the image, one of `windows-2025`, `windows-2022`, `ubuntu-24.04`, `ubuntu-22.04`, `macos-15`, `macos-14`; default `windows-2025` (windows), `ubuntu-24.04` (linux, android), `macos-15` (macos, ios). Linux packages built on the oldest image run on the most systems |
 | `timeout` | Minutes before the job stops; default is 60 |
 | `tools` | `node` (the app's `.node-version`, else 22; `node:20`), `java` (Temurin 17; `java:21`), `android` (the runner's SDK and NDK as `ANDROID_HOME` and `NDK_HOME`, and the NDK's compilers for cargo's Android targets), `xcode:16.4` (that Xcode selected), `nasm`, `bun` (1.4.2; `bun:1.4.3`) |
-| `targets` | Rust targets added to the toolchain (`rust-toolchain.toml`, otherwise stable) |
+| `targets` | Rust targets added to every toolchain the job's cargo can run with: the app's (`rust-toolchain.toml`, otherwise stable), each other pin in the checkouts, and the runner's default (stable), which builds a checkout that pins nothing or `stable`, such as one an app's build moves back to a commit from before its pin |
 
 Every app pins its Rust in a `rust-toolchain.toml` at its root (the kit's:
 an exact stable version, `profile = "minimal"`, `rustfmt` and `clippy`), so

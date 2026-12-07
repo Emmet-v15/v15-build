@@ -78,9 +78,35 @@ if [ -f rust-toolchain.toml ] || [ -f rust-toolchain ] || [ -f ../rust-toolchain
 else
   { retry rustup update --no-self-update stable && rustup default stable; } > "$log" 2>&1 || { tail -5 "$log"; exit 1; }
 fi
+# the channel a pin names (rust-toolchain.toml, or the original one-line form)
+channel_of() {
+  local c
+  c=$(sed -nE 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' "$1" | head -1 | tr -d '\r')
+  [ -n "$c" ] || c=$(grep -vE '^[[:space:]]*(#|\[|$)' "$1" | head -1 | tr -d '\r ')
+  echo "$c"
+}
 if [ -n "${TARGETS:-}" ]; then
-  # shellcheck disable=SC2086
-  retry rustup target add $TARGETS > "$log" 2>&1 || { tail -5 "$log"; exit 1; }
+  # The targets go to every toolchain the job's cargo calls can run with, not
+  # only the one active here: the app's pin, each pin in the other checkouts
+  # (dependencies, "checkouts", crates in a subfolder), and the runner's
+  # default, which builds whatever pins nothing or "stable" (a checkout that
+  # an app's build moves to an older commit, from before its pin). Without
+  # its target's std a toolchain fails with "can't find crate for `core`".
+  chains="$(rustup show active-toolchain | cut -d' ' -f1 | tr -d '\r')"
+  chains="$chains $(rustup default 2> /dev/null | cut -d' ' -f1 | tr -d '\r' || true)"
+  while IFS= read -r p; do
+    chains="$chains $(channel_of "$GITHUB_WORKSPACE/$p")"
+  done < <(cd "$GITHUB_WORKSPACE" && find . -maxdepth 3 \( -name .git -o -name target -o -name node_modules -o -path ./builder \) -prune \
+    -o -type f \( -name rust-toolchain.toml -o -name rust-toolchain \) -print)
+  installed=" $(rustup toolchain list | cut -d' ' -f1 | tr -d '\r' | tr '\n' ' ')"
+  for c in $(printf '%s\n' $chains | sort -u); do
+    case "$installed" in
+      *" $c "* | *" $c-"*) ;;
+      *) retry rustup toolchain install "$c" --profile minimal > "$log" 2>&1 || { tail -5 "$log"; exit 1; } ;;
+    esac
+    # shellcheck disable=SC2086
+    retry rustup target add --toolchain "$c" $TARGETS > "$log" 2>&1 || { tail -5 "$log"; exit 1; }
+  done
 fi
 # The pin the app's cargo calls see (rustup's own lookup: this folder, then
 # each one above it), and the rustc that runs, which must be the pinned one:
@@ -92,10 +118,7 @@ while [ -z "$pin" ]; do
   d=$(dirname "$d")
 done
 channel=""
-if [ -n "$pin" ]; then
-  channel=$(sed -nE 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' "$pin" | head -1 | tr -d '\r')
-  [ -n "$channel" ] || channel=$(grep -vE '^[[:space:]]*(#|\[|$)' "$pin" | head -1 | tr -d '\r ')
-fi
+[ -z "$pin" ] || channel=$(channel_of "$pin")
 have=$(rustc --version)
 case "$channel" in
   [0-9]*.[0-9]*.[0-9]*)
