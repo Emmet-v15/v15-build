@@ -21,25 +21,31 @@
 # branch of the builder (for testing).
 #
 # The builder is the app's "builder" in its ops/build.json (README.md,
-# "Builders"; default Emmet-v15/v15-build). v15_build reads it from the
-# checkout it runs in when that checkout is the app, and sets V15_BUILDER,
-# which the other functions use; publish.sh sets it from the app the same
-# way. A V15_BUILDER set before this file is sourced is used for every app.
-#   v15_builder [dir]               the builder of the app checked out at dir
-#                                   (default here)
+# "Builders"; default Emmet-v15/v15-build). v15_build reads it at the commit
+# it builds, in the checkout it runs in when that checkout is the app (so a
+# branch from before the app moved stays on the old builder, and a check of
+# main follows main), and sets V15_BUILDER, which the other functions use;
+# publish.sh sets it from the app the same way. A V15_BUILDER set before this
+# file is sourced is used for every app.
+#   v15_builder [commit]            the builder of the app checked out here:
+#                                   its ops/build.json at that commit, or as
+#                                   the files are
 
 _V15_DEFAULT_BUILDER=Emmet-v15/v15-build
 _V15_FIXED_BUILDER="${V15_BUILDER:-}"
 V15_BUILDER="${V15_BUILDER:-$_V15_DEFAULT_BUILDER}"
 
 v15_builder() {
-  local top b=""
+  local top cfg="" b=""
   [ -z "$_V15_FIXED_BUILDER" ] || { echo "$_V15_FIXED_BUILDER"; return 0; }
-  top=$(git -C "${1:-.}" rev-parse --show-toplevel 2> /dev/null) || top=""
-  if [ -n "$top" ] && [ -f "$top/ops/build.json" ]; then
-    b=$(tr -d '\r\n' < "$top/ops/build.json" | grep -oE '"builder"[[:space:]]*:[[:space:]]*"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+"' \
-      | head -1 | sed -E 's/.*"([^"]+)"$/\1/')
+  top=$(git rev-parse --show-toplevel 2> /dev/null) || top=""
+  if [ -n "$top" ] && [ -n "${1:-}" ]; then
+    cfg=$(git -C "$top" show "$1:ops/build.json" 2> /dev/null) || cfg=""
+  elif [ -n "$top" ] && [ -f "$top/ops/build.json" ]; then
+    cfg=$(cat "$top/ops/build.json")
   fi
+  [ -z "$cfg" ] || b=$(printf '%s' "$cfg" | tr -d '\r\n' \
+    | grep -oE '"builder"[[:space:]]*:[[:space:]]*"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+"' | head -1 | sed -E 's/.*"([^"]+)"$/\1/')
   echo "${b:-$_V15_DEFAULT_BUILDER}"
 }
 
@@ -74,7 +80,7 @@ v15_build() {
   nonce="$(date +%s)$RANDOM$RANDOM"
   # the app's own builder, when this checkout is the app
   if [ "$(git remote get-url origin 2> /dev/null | sed -E 's#\.git$##; s#.*[/:]##' | tr 'A-Z' 'a-z')" = "$(echo "$repo" | tr 'A-Z' 'a-z')" ]; then
-    V15_BUILDER=$(v15_builder)
+    V15_BUILDER=$(v15_builder "$sha")
   fi
   # The build cache is saved exclusively from main's commits and
   # releases.

@@ -226,7 +226,8 @@ their next runs too):
 An app names its builder in `ops/build.json`, `"builder":
 "Emmet-v15/v15-build-star"` (default `Emmet-v15/v15-build`). `dispatch.sh`
 (`v15_build`, run in the app's checkout: its `ci.sh`, `.\v15-build.ps1
-check`), `publish.sh` and `status.sh` read it. The app's release-pull configs
+check`; at the commit it builds, so a branch from before the move stays on
+the old builder), `publish.sh` and `status.sh` read it. The app's release-pull configs
 name it too (`"builder"`), since the server fetches the run's files from
 there; `publish.sh`'s preflight stops when a config, or empire's copy, names
 another (reinstall it with v15-kit's `ops/release-pull/install.sh`). A
