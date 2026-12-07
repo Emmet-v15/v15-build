@@ -55,16 +55,26 @@ env:
   CARGO_TERM_QUIET: 'true'
   CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
   CARGO_NET_RETRY: '10'
+  # Checks and tests only (the dev and test profiles; no release build uses
+  # them): no incremental state nobody reuses, and line tables instead of
+  # full debug info, so a smaller, faster-written target and build cache.
+  # Backtraces keep their files and lines. Release profiles are untouched.
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
   npm_config_fetch_retries: '5'
   HOMEBREW_NO_AUTO_UPDATE: '1'
 
 jobs:
-  # Reads the app's ops/build.json: which platforms run, and on what.
+  # Reads the app's ops/build.json: which platforms run, and on what; for a
+  # release, which platforms' checks have passed already (scripts/gate.sh).
   plan:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
     outputs:
-      matrix: ${{ steps.plan.outputs.matrix }}
+      matrix: ${{ steps.gate.outputs.matrix }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -84,12 +94,30 @@ jobs:
           PLATFORMS: ${{ inputs.platforms }}
           KEY: ${{ secrets[steps.names.outputs.key] }}
         run: bash builder/scripts/source.sh plan
+      # A release's checks run beside its build, on runners of their own, or
+      # not again when this builder passed them at this commit already
+      - name: gate
+        id: gate
+        env:
+          REPO: ${{ inputs.repo }}
+          REF: ${{ inputs.ref }}
+          BUILD: ${{ inputs.build }}
+          MATRIX: ${{ steps.plan.outputs.matrix }}
+          GH_TOKEN: ${{ github.token }}
+        run: bash builder/scripts/gate.sh plan
 
+  # One job per platform and part: a check run's jobs check; a release's
+  # build (job "<platform>") and check (job "<platform> check") at the same
+  # time, and the build's files leave the runner only once the check passed
+  # (the "gate" step).
   build:
     needs: plan
-    name: ${{ matrix.platform }}
+    name: ${{ matrix.part == 'check' && inputs.build != '' && format('{0} check', matrix.platform) || matrix.platform }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: ${{ matrix.timeout }}
+    permissions:
+      contents: read
+      actions: read
     strategy:
       fail-fast: false
       matrix:
@@ -192,28 +220,43 @@ jobs:
           ANDROID: ${{ steps.src.outputs.android }}
           XCODE: ${{ steps.src.outputs.xcode }}
         run: bash builder/scripts/tools.sh
-      # push checks (push.yml, cache "none") restore nothing: they pass only
-      # as a clean runner builds
+      # Push checks (push.yml, cache "none") restore nothing: they pass only
+      # as a clean runner builds. Builds and checks keep separate caches
+      # (release profile; dev and test profile), each app × platform ×
+      # runner, so neither restores the other's and skips saving its own.
+      # Checks are cached on Windows only, the job that runs the tests and
+      # takes longest; elsewhere a check is a cargo check, shorter than the
+      # build beside it. The prune job keeps the newest of each.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        if: inputs.cache != 'none'
+        if: inputs.cache != 'none' && (matrix.part == 'build' || matrix.platform == 'windows')
         with:
           workspaces: ${{ steps.src.outputs.workspaces }}
-          key: ${{ inputs.repo }}-${{ matrix.platform }}
+          key: ${{ inputs.repo }}-${{ matrix.platform }}-${{ matrix.part == 'build' && 'release' || 'check' }}-${{ matrix.runner }}
           save-if: ${{ inputs.build != '' || inputs.cache == 'true' }}
+      # ops/build.json "cache" → {"path", "key"}: a folder the app's commands
+      # make and skip when it's there (a library built from source), kept
+      # while its "key" files are unchanged
+      - uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        id: folder
+        if: inputs.cache != 'none' && steps.src.outputs.folder != ''
+        with:
+          path: ${{ steps.src.outputs.folder }}
+          key: keep-${{ inputs.repo }}-${{ matrix.platform }}-${{ matrix.runner }}-${{ steps.src.outputs.folder_hash }}
       - name: fetch
         env:
           DIR: ${{ steps.src.outputs.dir }}
         run: bash builder/scripts/fetch.sh
       # ops/build.json "keychain" (macOS): the app's signing certificate, in a
-      # keychain exclusive to this runner.
+      # keychain exclusive to this runner, for the build alone.
       - name: keychain
-        if: steps.src.outputs.kc_cert != ''
+        if: steps.src.outputs.kc_cert != '' && matrix.part == 'build'
         env:
           CERT: ${{ secrets[steps.src.outputs.kc_cert] }}
           PW: ${{ secrets[steps.src.outputs.kc_password] }}
           IDENTITY: ${{ steps.src.outputs.kc_identity }}
         run: bash builder/scripts/keychain.sh
       - name: check
+        if: matrix.part == 'check'
         env:
           DIR: ${{ steps.src.outputs.dir }}
           LEGACY: ${{ steps.src.outputs.legacy }}
@@ -228,7 +271,7 @@ jobs:
         run: |
           if [ "$LEGACY" = true ]; then bash builder/scripts/check.sh; else bash builder/scripts/run.sh check; fi
       - name: release
-        if: inputs.build != ''
+        if: inputs.build != '' && matrix.part == 'build'
         env:
           DIR: ${{ steps.src.outputs.dir }}
           LEGACY: ${{ steps.src.outputs.legacy }}
@@ -243,19 +286,26 @@ jobs:
           S4: ${{ steps.src.outputs.s4 && secrets[steps.src.outputs.s4] || '' }}
         run: |
           if [ "$LEGACY" = true ]; then bash builder/scripts/release.sh; else bash builder/scripts/run.sh build; fi
+      - uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        if: steps.src.outputs.folder != '' && steps.folder.outputs.cache-hit != 'true' && (inputs.build != '' || inputs.cache == 'true')
+        with:
+          path: ${{ steps.src.outputs.folder }}
+          key: keep-${{ inputs.repo }}-${{ matrix.platform }}-${{ matrix.runner }}-${{ steps.src.outputs.folder_hash }}
       # Each file's SHA256 and size are recorded in the log (v15-sum lines),
       # allowing a build to be signed and compared without downloading it.
       # A Windows exe also gets its brotli copy (<exe>.br, what the kit's
-      # updater downloads) here, so the owner's PC signs the manifest from
-      # these lines and the server fetches both files from this run.
+      # updater downloads) here, each exe's at once, so the owner's PC signs
+      # the manifest from these lines and the server fetches both files from
+      # this run.
       - name: encrypt
-        if: inputs.build != ''
+        if: inputs.build != '' && matrix.part == 'build'
         working-directory: out
         env:
           K: ${{ secrets[steps.names.outputs.artifact] }}
         run: |
           [ -n "$K" ] || { echo "no ${{ steps.names.outputs.artifact }} secret: scripts/artifact-key.sh"; exit 1; }
           if [ "$PLATFORM" = windows ]; then
+            pids=()
             for f in *.exe; do
               [ -e "$f" ] || continue
               node -e '
@@ -264,27 +314,22 @@ jobs:
                   [z.constants.BROTLI_PARAM_LGWIN]: 24, [z.constants.BROTLI_PARAM_SIZE_HINT]: b.length } });
                 if (!z.brotliDecompressSync(p).equals(b)) { console.error(i + ": brotli did not round-trip"); process.exit(1); }
                 fs.writeFileSync(o, p);
-              ' "$f" "$f.br"
+              ' "$f" "$f.br" &
+              pids+=($!)
             done
+            for p in "${pids[@]}"; do wait "$p" || exit 1; done
           fi
           for f in *; do
             echo "v15-sum $(openssl dgst -sha256 -r "$f" | cut -d' ' -f1) $(wc -c < "$f" | tr -d ' ') $f"
             openssl enc -aes-256-cbc -md sha256 -pbkdf2 -iter 100000 -salt -in "$f" -out "$f.enc" -pass env:K && rm "$f"
           done
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: inputs.build != ''
-        with:
-          name: ${{ matrix.platform }}
-          path: out/*
-          retention-days: 1
-          if-no-files-found: error
       # The release's symbols ("release" → the platform → "symbols": PDBs,
       # split debug info, source maps), set aside in symbols/ by run.sh or
       # release.sh: encrypted the same way, in their own artifact, which the
       # server fetches for crash reports when the owner's publish.sh runs with
       # SYMBOLS=1. Their lines are v15-sym, apart from the release's v15-sum.
       - name: symbols
-        if: inputs.build != '' && hashFiles('symbols/*') != ''
+        if: inputs.build != '' && matrix.part == 'build' && hashFiles('symbols/*') != ''
         working-directory: symbols
         env:
           K: ${{ secrets[steps.names.outputs.artifact] }}
@@ -293,9 +338,50 @@ jobs:
             echo "v15-sym $(openssl dgst -sha256 -r "$f" | cut -d' ' -f1) $(wc -c < "$f" | tr -d ' ') $f"
             openssl enc -aes-256-cbc -md sha256 -pbkdf2 -iter 100000 -salt -in "$f" -out "$f.enc" -pass env:K && rm "$f"
           done
+      # Nothing leaves the runner before the platform's checks passed: this
+      # run's "<platform> check" job, or an earlier run at this commit
+      # (scripts/gate.sh)
+      - name: gate
+        if: inputs.build != '' && matrix.part == 'build'
+        env:
+          CHECKED: ${{ matrix.checked }}
+          GH_TOKEN: ${{ github.token }}
+        run: bash builder/scripts/gate.sh wait
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: inputs.build != '' && hashFiles('symbols/*') != ''
+        if: inputs.build != '' && matrix.part == 'build'
+        with:
+          name: ${{ matrix.platform }}
+          path: out/*
+          retention-days: 1
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: inputs.build != '' && matrix.part == 'build' && hashFiles('symbols/*') != ''
         with:
           name: ${{ matrix.platform }}-symbols
           path: symbols/*
           retention-days: 1
+
+  # The build caches this run saved replace the ones they were made from:
+  # each app × platform keeps its newest build cache and newest check cache
+  # (and folder), so one app's history doesn't push the others out of the
+  # repository's 10 GB (scripts/prune.sh). Runs no app code.
+  prune:
+    needs: [plan, build]
+    if: always() && needs.plan.result == 'success' && (inputs.build != '' || inputs.cache == 'true')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          path: builder
+          persist-credentials: false
+          sparse-checkout: scripts
+      - name: prune
+        env:
+          REPO: ${{ inputs.repo }}
+          MATRIX: ${{ needs.plan.outputs.matrix }}
+          GH_TOKEN: ${{ github.token }}
+        run: bash builder/scripts/prune.sh

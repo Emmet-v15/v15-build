@@ -109,7 +109,7 @@ Node, and `test.sh` warns here when this PC's differs.
 | `secrets` | up to 4 of the app's own secrets, `NAME_<APP>`, in the environment of its `check` and `build` commands as `NAME` |
 | `mask` | up to 2 of the app's secrets whose value (as written, Capitalised and UPPER CASE) is hidden in the log from the start |
 | `keychain` | macOS: `{"cert": "MAC_CERT", "password": "MAC_CERT_PASSWORD", "identity": "…"}`, the app's secrets `MAC_CERT_<APP>` (a base64 .p12) and its password, are imported into the runner's keychain and trusted for code signing; the build signs with `APPLE_SIGNING_IDENTITY` |
-| `cache` | other Cargo workspaces (beside `src/`) whose `target` is cached |
+| `cache` | other Cargo workspaces whose `target` is cached too (`"plugin"`, a checkout; `"src/agent"`, a second workspace in the app), and at most one folder the app's commands make and skip when it's already there, such as a library built from source: `{"path": "src/native/third_party/ffmpeg-slim", "key": ["src/native/win/ffmpeg.sh"]}`, kept while its `key` files (in `src/`) are unchanged. Paths are from the runner's workspace, where the app is `src/` |
 | `check` | commands execute in the repository's root on every run |
 | `build` | On a release run, the commands execute at the repository's root with `V15_BUILD_ID` and `V15_OUT`; they place the platform's release files (`release` → the platform → `files`) into `$V15_OUT`. |
 
@@ -138,10 +138,29 @@ source ../v15-build/scripts/dispatch.sh
 v15_build myapp "$sha" "$(date +%s)" lib-macos && v15_build_fetch "$V15_RUN" out key lib-macos
 ```
 
-On every run, including releases, the checks execute first. The build
-cache is saved only by runs of main's commits and releases, preventing
-branches from overwriting main's cache (10 GB total across all apps). Push
-checks (cache `none`) neither restore nor save it.
+A check run's jobs run the checks. A release builds each platform (job
+`<platform>`) and checks it at the same time on a runner of its own (job
+`<platform> check`), and the build's files leave the runner only once that
+check passed (its `gate` step), so a release never ships unchecked code and
+doesn't wait for its checks before building. When an earlier run of the same
+builder commit passed a platform's checks at the same app commit (an app's
+`ci.sh`, a push check, an earlier release), the release doesn't check that
+platform again; a section with a `checkouts` entry at a branch always checks
+again, since the branch may have moved.
+
+Builds and checks keep separate Cargo caches (the release profile; the dev
+and test profiles), one per app, platform and runner image, saved only by
+runs of main's commits and releases so branches never overwrite main's.
+Checks are cached on Windows only (the job with the tests, the longest);
+elsewhere a check is a `cargo check`, shorter than the build beside it. The
+key leaves out the app's own version, so a release restores the previous
+one's cache whole and saves nothing unless a dependency changed. All apps
+share 10 GB of cache: after a run that saved, its `prune` job keeps only the
+newest of each (build, checks, folder) for that app and platform, and GitHub
+drops the least recently used beyond that. Checks and tests build with
+`CARGO_INCREMENTAL=0` and `CARGO_PROFILE_DEV_DEBUG=line-tables-only`
+(smaller and faster; backtraces keep files and lines); release profiles are
+the app's own. Push checks (cache `none`) neither restore nor save any of it.
 
 ### Setting one up
 
@@ -388,8 +407,9 @@ exec bash "$(dirname "$0")/../../v15-build/scripts/publish.sh" "$(dirname "$0")/
    an `.rs` file); `gh` is signed in and the builder holds the app's secrets; the server holds
    each release-pull config (identical to the repo's); for Android, the keystore and the SDK's
    apksigner are present.
-2. **Build**: Execute one run on the builder per platform, including checks and generating a
-   build id (unix time). The built files stay there: their sha256 and size are read from the
+2. **Build**: Execute one run on the builder for every platform, generating a build id (unix
+   time); each platform's checks run beside its build, or not again when they passed at this
+   commit already ([Platforms](#platforms)). The built files stay there: their sha256 and size are read from the
    run's `v15-sum` lines. Only the unsigned APK comes down (decrypted and checked against those
    lines), because the keystore never leaves this PC.
 3. **Sign**: Sign the APK with the keystore; sign the exe into the live manifest from its hashes

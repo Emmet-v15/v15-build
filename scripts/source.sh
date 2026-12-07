@@ -6,12 +6,14 @@
 #   source.sh names   checks REPO and REF, names the app's secrets
 #   source.sh plan    with KEY: reads the app's ops/build.json at REF and
 #                     outputs the platforms to run (PLATFORMS: only these)
-#                     and their runners, as the build job's matrix
+#                     and their runners, for the build job's matrix
+#                     (gate.sh plan makes it)
 #   source.sh app     with KEY: clones the app (REPO at REF) into src/ and
 #                     outputs, for PLATFORM, what the next steps need: the
 #                     secrets of its "deps" (≤ 4) and "checkouts" (≤ 2), the
 #                     names of its "secrets" (≤ 4), "mask" (≤ 2) and
-#                     "keychain", its "dir", tools and cache folders
+#                     "keychain", its "dir", tools, cached Cargo workspaces
+#                     and kept folder
 #   source.sh mask    with M1, M2: masks those values in the log
 #   source.sh deps    with D1..D4 (repos) and K1..K4 (their keys)
 #   source.sh head    with KEY (push.yml): REPO's head of BRANCH (default
@@ -125,11 +127,20 @@ case "${1:-}" in
         *) runner="" ;;
       esac
       timeout=60
+      # (scripts/gate.sh) checks: whether the platform has anything to
+      # check; reuse: whether an earlier run's passing checks at this commit
+      # stand for a release's, not so when a checkout is at a branch, which
+      # may have moved since
+      checks=true reuse=true
       if [ -f "$cfg" ]; then
         r=$(jq -r --arg p "$p" "$sec"'.[$p].runner // empty' "$cfg" | tr -d '\r')
         t=$(jq -r --arg p "$p" "$sec"'.[$p].timeout // empty' "$cfg" | tr -d '\r')
         [ -z "$r" ] || runner="$r"
         [ -z "$t" ] || timeout="$t"
+        if [ "$(jq -r --arg p "$p" "$sec"'has($p)' "$cfg" | tr -d '\r')" = true ]; then
+          [ "$(jq -r --arg p "$p" "$sec"'((.[$p].check // []) | length > 0) or ($p == "windows" and has("test"))' "$cfg" | tr -d '\r')" = true ] || checks=false
+          [ "$(jq -r --arg p "$p" "$sec"'any((.[$p].checkouts // [])[]; (.ref // "main") | test("^[0-9a-f]{40}$") | not)' "$cfg" | tr -d '\r')" = false ] || reuse=false
+        fi
       fi
       [ -n "$runner" ] || { echo "$p: a job names its \"runner\""; exit 1; }
       # pinned images only: "latest" moves under a build
@@ -137,7 +148,7 @@ case "${1:-}" in
         *) echo "$p: runner $runner is not one of windows-2025, windows-2022, ubuntu-24.04, ubuntu-22.04, macos-15, macos-14"; exit 1 ;; esac
       case "$timeout" in '' | *[!0-9]*) echo "$p: timeout in minutes"; exit 1 ;; esac
       [ "$timeout" -ge 5 ] && [ "$timeout" -le 180 ] || { echo "$p: timeout 5 to 180 minutes"; exit 1; }
-      matrix="$matrix{\"platform\":\"$p\",\"runner\":\"$runner\",\"timeout\":$timeout},"
+      matrix="$matrix{\"platform\":\"$p\",\"runner\":\"$runner\",\"timeout\":$timeout,\"checks\":$checks,\"reuse\":$reuse},"
     done
     matrix="${matrix%,}]"
     echo "$REPO at $(git -C src rev-parse --short HEAD):$run"
@@ -271,11 +282,30 @@ case "${1:-}" in
         out "kc_password=${pw}_$app"
         out "kc_identity=$identity"
       fi
-      for c in $(q '.[$p].cache[]? // empty'); do
+      for c in $(q '.[$p].cache[]? | strings'); do
         case "/$c/" in *[!A-Za-z0-9._/-]* | */../* | //*) echo "cache: folders in the workspace"; exit 1 ;; esac
         workspaces="$workspaces
 $c"
       done
+      # {"path": "src/…", "key": ["src/…"]}: one folder, kept while the
+      # files of its key are unchanged (their sha256 names it)
+      n=$(q '[.[$p].cache[]? | objects] | length')
+      [ "$n" -le 1 ] || { echo "cache: one {\"path\", \"key\"} folder"; exit 1; }
+      if [ "$n" = 1 ]; then
+        folder=$(q '[.[$p].cache[] | objects][0].path // empty')
+        keyfiles=$(q '[.[$p].cache[] | objects][0].key // [] | if type == "string" then [.] else . end | .[]')
+        for f in "$folder" $keyfiles; do
+          case "/$f/" in *[!A-Za-z0-9._/-]* | */../* | //*) echo "cache: path and key, inside the workspace"; exit 1 ;; esac
+        done
+        [ -n "$keyfiles" ] || { echo "cache: $folder has no \"key\" files"; exit 1; }
+        hash=$(for f in $keyfiles; do
+          [ -f "$f" ] || { echo "cache: no key file $f" >&2; exit 1; }
+          printf '%s\n' "$f"
+          cat "$f"
+        done | if command -v sha256sum > /dev/null; then sha256sum; else shasum -a 256; fi | cut -c1-16) || exit 1
+        out "folder=$folder"
+        out "folder_hash=$hash"
+      fi
     fi
     { echo "workspaces<<V15_EOF"; echo "$workspaces"; echo "V15_EOF"; } >> "$GITHUB_OUTPUT"
     ;;

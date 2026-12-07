@@ -347,7 +347,7 @@ else
     if [ -n "$r" ] && [ "$r" != local ] && v15_build_has "$r" "$p"; then say "$p: built already (run $r)"; else todo="$todo $p"; fi
   done
   if [ -n "$todo" ]; then
-    say "building$todo on the builder (checks first, in the same run)"
+    say "building$todo on the builder (the checks beside it in the same run, unless passed already at this commit)"
     ok=1
     v15_build "$REPO" "$SHA" "$BUILD" "$(echo $todo | tr ' ' ',')" || ok=0
     [ -n "${V15_RUN:-}" ] || die "the builder's run didn't start: LOCAL=1 builds here"
