@@ -71,7 +71,7 @@ requires only the top-level keys (the original form, all optional):
 ### Platforms
 
 Apps that ship on more platforms than Windows assign a section to each
-platform (`windows`, `linux`, `macos`, `ios`, `android`). Each section runs
+platform (`windows`, `linux`, `linux-arm64`, `macos`, `ios`, `android`). Each section runs
 as a separate job on its own runner, using the app's own commands. If any
 section exists, the top-level `tools`, `package`, `exe`, `features`,
 `before_release`, `checks` and `commands` do not apply; `deps`, `dir` and
@@ -94,7 +94,7 @@ section exists, the top-level `tools`, `package`, `exe`, `features`,
 
 | key | |
 |---|---|
-| `runner` | the image, one of `windows-2025`, `windows-2022`, `ubuntu-24.04`, `ubuntu-22.04`, `macos-15`, `macos-14`; default `windows-2025` (windows), `ubuntu-24.04` (linux, android), `macos-15` (macos, ios). Linux packages built on the oldest image run on the most systems |
+| `runner` | the image, one of `windows-2025`, `windows-2022`, `ubuntu-24.04`, `ubuntu-22.04`, `ubuntu-24.04-arm`, `ubuntu-22.04-arm`, `macos-15`, `macos-14`; default `windows-2025` (windows), `ubuntu-24.04` (linux, android), `ubuntu-24.04-arm` (linux-arm64, a Raspberry Pi), `macos-15` (macos, ios). Linux packages built on the oldest image run on the most systems |
 | `timeout` | Minutes before the job stops; default is 60 |
 | `tools` | `node` (the app's `.node-version`, else 22; `node:20`), `java` (Temurin 17; `java:21`), `android` (the runner's SDK and NDK as `ANDROID_HOME` and `NDK_HOME`, and the NDK's compilers for cargo's Android targets), `xcode:16.4` (that Xcode selected), `nasm`, `bun` (1.4.2; `bun:1.4.3`) |
 | `targets` | Rust targets added to every toolchain the job's cargo can run with: the app's (`rust-toolchain.toml`, otherwise stable), each other pin in the checkouts, and the runner's default (stable), which builds a checkout that pins nothing or `stable`, such as one an app's build moves back to a commit from before its pin |
@@ -452,7 +452,7 @@ cover everything:
 | `pubkey` | the public half of the update key, as it appears in the compiled app |
 | `key` | the update key's file, relative to the repository (a worktree uses its main checkout's); default `state/update-signing.pem` |
 | `package` | the Cargo package whose version the manifest shows; default is the top-level `package` |
-| `windows`, `linux`, `macos`, `ios`, `android` | For each platform, the `files` (built by the builder; on Windows, the first one is the exe installed by the kit's updater, served at `url`, defaulting to `<site>/<file>`, with its `.br`; on Linux, the first one is the binary the kit's updater installs, `linux-x86_64` in the same manifest, served at `url` without a `.br`) and the `link`, whose download link is at the site root (installed by the release-pull config) |
+| `windows`, `linux`, `linux-arm64`, `macos`, `ios`, `android` | For each platform, the `files` (built by the builder; on Windows, the first one is the exe installed by the kit's updater, served at `url`, defaulting to `<site>/<file>`, with its `.br`; on Linux, the first one is the binary the kit's updater installs, `linux-x86_64` (`linux-arm64`: `linux-aarch64`) in the same manifest, served at `url` without a `.br`) and the `link`, whose download link is at the site root (installed by the release-pull config) |
 | `android.sign` | `{"keystore": "…", "password": "…", "alias": "…"}`: The unsigned APK is signed here using zipalign and apksigner; the keystore remains on this machine. |
 | `manifest`, `base` | the signed manifest's asset name (default `manifest.json`) and the live manifest it extends (default `<site>/manifest.json`) |
 | `extra` | commands that add the app's own files to the release (`$V15_OUT`, with `V15_BUILD_ID`, `V15_VERSION`, `V15_KEY` (the update key's file), `REMOTE`), such as an older manifest; files left on the builder (all but the APK) are not in `$V15_OUT`: their `v15-sum` lines are in `$V15_OUT/../sums-<platform>` |
@@ -482,7 +482,7 @@ exec bash "$(dirname "$0")/../../v15-build/scripts/publish.sh" "$(dirname "$0")/
 3. **Sign**: Sign the APK with the keystore; sign the exe into the live manifest from its hashes
    (`v15-release add --sha256 --size --br-size`: the signed message is app, platform, build,
    size and sha256, the same as signing the file) and a Linux binary into the same manifest
-   (`--platform linux-x86_64`), then `v15-release verify` checks for each that
+   (`--platform linux-x86_64`, `linux-aarch64`), then `v15-release verify` checks for each that
    installing the live build would update to this one and that the manifest names the run's
    exe.
 4. **Release**: Create a small GitHub release for each release-pull config, holding only what

@@ -83,7 +83,7 @@ clone() {
 # The `ops/build.json` file at the platform: a field within its section. An
 # extra job ("jobs" → its name) reads as a section of its own: `.[$p]` is the
 # job's (a job never has a platform's name)
-platforms="windows linux macos ios android"
+platforms="windows linux linux-arm64 macos ios android"
 cfg=src/ops/build.json
 sec='(if (has($p) | not) and ((.jobs // {}) | has($p)) then .[$p] = .jobs[$p] else . end) | '
 q() { jq -r --arg p "$PLATFORM" "$sec$1" "$cfg" | tr -d '\r'; }
@@ -123,6 +123,7 @@ case "${1:-}" in
       case "$p" in
         windows) runner=windows-2025 ;;
         linux | android) runner=ubuntu-24.04 ;;
+        linux-arm64) runner=ubuntu-24.04-arm ;;
         macos | ios) runner=macos-15 ;;
         *) runner="" ;;
       esac
@@ -144,8 +145,8 @@ case "${1:-}" in
       fi
       [ -n "$runner" ] || { echo "$p: a job names its \"runner\""; exit 1; }
       # pinned images only: "latest" moves under a build
-      case "$runner" in windows-2025 | windows-2022 | ubuntu-24.04 | ubuntu-22.04 | macos-15 | macos-14) ;;
-        *) echo "$p: runner $runner is not one of windows-2025, windows-2022, ubuntu-24.04, ubuntu-22.04, macos-15, macos-14"; exit 1 ;; esac
+      case "$runner" in windows-2025 | windows-2022 | ubuntu-24.04 | ubuntu-22.04 | ubuntu-24.04-arm | ubuntu-22.04-arm | macos-15 | macos-14) ;;
+        *) echo "$p: runner $runner is not one of windows-2025, windows-2022, ubuntu-24.04, ubuntu-22.04, ubuntu-24.04-arm, ubuntu-22.04-arm, macos-15, macos-14"; exit 1 ;; esac
       case "$timeout" in '' | *[!0-9]*) echo "$p: timeout in minutes"; exit 1 ;; esac
       [ "$timeout" -ge 5 ] && [ "$timeout" -le 180 ] || { echo "$p: timeout 5 to 180 minutes"; exit 1; }
       matrix="$matrix{\"platform\":\"$p\",\"runner\":\"$runner\",\"timeout\":$timeout,\"checks\":$checks,\"reuse\":$reuse},"

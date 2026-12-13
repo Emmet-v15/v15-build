@@ -56,7 +56,7 @@ NOTES="${NOTES:-}"
 # reports on, 2026-12-06; SYMBOLS=0 skips them for one release).
 SYMBOLS="${SYMBOLS:-1}"
 CFG=ops/build.json
-PLATFORMS_ALL="windows linux macos ios android"
+PLATFORMS_ALL="windows linux linux-arm64 macos ios android"
 
 say() { echo "publish: $*"; }
 die() { echo "publish: $*" >&2; exit 1; }
@@ -90,7 +90,7 @@ REPO=$(git remote get-url origin | sed -E 's#\.git$##; s#.*[/:]##')
 ONLY=$(echo "${PLATFORMS:-}" | tr ',' ' ')
 PLATFORMS=""
 for p in $PLATFORMS_ALL; do
-  [ -n "$(cfg "c.release.$p && 'y'")" ] || continue
+  [ -n "$(cfg "c.release['$p'] && 'y'")" ] || continue
   [ -z "$ONLY" ] || case " $ONLY " in *" $p "*) ;; *) continue ;; esac
   PLATFORMS="$PLATFORMS $p"
 done
@@ -100,15 +100,21 @@ if [ -z "$PULLS" ]; then
   for f in "ops/$APP.json" "$DIR/ops/$APP.json" "ops/release-pull/$APP.json"; do [ -f "$f" ] && { PULLS=$f; break; }; done
   [ -n "$PULLS" ] || PULLS="ops/$APP.json"
 fi
-files_of() { cfg "(c.release.$1 && c.release.$1.files || [])"; }
+files_of() { cfg "(c.release['$1'] && c.release['$1'].files || [])"; }
 EXE=$(files_of windows | head -1)
 EXE_URL=$(cfg 'c.release.windows && c.release.windows.url || ""')
 [ -n "$EXE" ] && [ -z "$EXE_URL" ] && EXE_URL="$SITE/$EXE"
 APK=$(cfg 'c.release.android && c.release.android.sign ? c.release.android.files[0] : ""')
-# the Linux binary the kit's updater installs (linux-x86_64), served at its url
-BIN=$(files_of linux | head -1)
-BIN_URL=$(cfg 'c.release.linux && c.release.linux.url || ""')
-[ -n "$BIN" ] && [ -z "$BIN_URL" ] && BIN_URL="$SITE/$BIN"
+# The Linux binaries installed by the kit's updater, each hosted at its
+# respective URL: linux (listed as linux-x86_64 in the manifest) and
+# linux-arm64 (listed as linux-aarch64).
+LINUXES="linux linux-arm64"
+bin_of() { files_of "$1" | head -1; }
+bin_url() {
+  local u
+  u=$(cfg "c.release['$1'] && c.release['$1'].url || ''")
+  echo "${u:-$SITE/$(bin_of "$1")}"
+}
 # sha256 and size of a file the builder made, from its v15-sum lines
 sum_of() { cat "$WORK"/sums-* 2>/dev/null | awk -v n="$1" '$3 == n { print $1, $2; exit }'; }
 run_of() { cat "$WORK/run-$1" 2>/dev/null || true; }
@@ -168,7 +174,7 @@ archive_symbols() {
   [ "$SYMBOLS" = 1 ] && [ "$DRY" != 1 ] || return 0
   local p r id job sums dir
   for p in $PLATFORMS; do
-    [ -n "$(cfg "(c.release.$p && c.release.$p.symbols || []).join(' ')")" ] || continue
+    [ -n "$(cfg "(c.release['$p'] && c.release['$p'].symbols || []).join(' ')")" ] || continue
     [ -f "$WORK/symbols-done-$p" ] && continue
     r=$(run_of "$p")
     [ -n "$r" ] || continue
@@ -207,7 +213,7 @@ elif command -v v15-release > /dev/null; then
   warn+=("v15-release can't sign from the builder's hashes, so the exe comes down: cargo install --path ../v15-kit/crates/v15-release --force")
 fi
 command -v openssl > /dev/null || problem "no openssl (Git Bash has one)"
-[ -n "$PLATFORMS" ] || problem "\"release\" names no platform (windows, linux, macos, ios, android)"
+[ -n "$PLATFORMS" ] || problem "\"release\" names no platform (windows, linux, linux-arm64, macos, ios, android)"
 case "$PUBKEY" in *[!0-9a-f]* | "") problem "release.pubkey: the 64 hex digits the app compiles in" ;; esac
 [ ${#PUBKEY} = 64 ] || problem "release.pubkey: 64 hex digits"
 [ -n "$PACKAGE" ] || problem "release.package (or \"package\"): the Cargo package whose version is the release's"
@@ -256,7 +262,7 @@ if [ "$LOCAL" != 1 ] && gh auth status > /dev/null 2>&1; then
   # sections
   for s in "KEY_$up" "ARTIFACT_$up" $(cfg "[].concat(
       (c.deps || []).filter(d => d.toLowerCase() !== '$REPO'.toLowerCase()).map(d => 'KEY_' + d.toUpperCase().replace(/[.-]/g, '_')),
-      ...['windows', 'linux', 'macos', 'ios', 'android'].map(p => !c[p] ? [] : [].concat(
+      ...['windows', 'linux', 'linux-arm64', 'macos', 'ios', 'android'].map(p => !c[p] ? [] : [].concat(
         (c[p].secrets || []).map(s => s + '_$up'), (c[p].mask || []).map(s => s + '_$up'),
         c[p].keychain ? [c[p].keychain.cert + '_$up', c[p].keychain.password + '_$up'] : [],
         ...(c[p].checkouts || []).map(x => x.secret ? [x.secret + '_KEY_$up', x.secret + '_REPO_$up'] : ['KEY_' + x.repo.toUpperCase().replace(/[.-]/g, '_')]))))"); do
@@ -377,7 +383,7 @@ else
     [ "$ok" = 1 ] || say "the run failed for some platforms: what built goes on; resume with BUILD=$BUILD"
     # new files: what was signed or made from the old ones is made again
     rm -f "$WORK/extra.done"
-    case " $todo " in *" windows "* | *" linux "*) rm -f "$FILES/$MANIFEST" "$WORK/linux.signed" ;; esac
+    case " $todo " in *" windows "* | *" linux "* | *" linux-arm64 "*) rm -f "$FILES/$MANIFEST" "$WORK"/linux*.signed ;; esac
   fi
   for p in $need; do
     r=$(run_of "$p")
@@ -388,7 +394,7 @@ else
     { [ "$FROM_BUILDER" = 1 ] || [ "$DRY" = 1 ]; } && stay=1
     [ "$p" = android ] && [ -n "$APK" ] && stay=0
     [ "$p" = windows ] && [ -n "$EXE" ] && [ "$SIGN_HASH" = 0 ] && stay=0
-    [ "$p" = linux ] && [ -n "$BIN" ] && [ "$SIGN_HASH" = 0 ] && stay=0
+    case " $LINUXES " in *" $p "*) [ "$SIGN_HASH" = 1 ] || stay=0 ;; esac
     if [ "$stay" = 1 ]; then
       v15_build_sums "$r" "$p" > "$WORK/sums-$p" && [ -s "$WORK/sums-$p" ] || { rm -f "$WORK/sums-$p"; die "$p: no v15-sum lines in run $r's log"; }
       # (a run from before the builder packed the exe's .br: downloaded, as before)
@@ -466,40 +472,44 @@ if [ -n "$EXE" ] && [ -f "$FILES/$MANIFEST" ]; then
   say "windows: $MANIFEST verified (an install of build $prev updates to $BUILD)"
 fi
 
-# The Linux binary, signed the same way (no brotli copy) into the manifest
-# the exe went into, else onto the live one.
-bin_sum=""
-[ -n "$BIN" ] && [ ! -f "$FILES/$BIN" ] && bin_sum=$(sum_of "$BIN")
-if [ -n "$BIN" ] && [ ! -f "$WORK/linux.signed" ] && { [ -f "$FILES/$BIN" ] || [ -n "$bin_sum" ]; } \
-  && { [ -z "$EXE" ] || [ -f "$FILES/$MANIFEST" ]; }; then
-  base=$BASE
+# Each Linux binary, signed the same way (no brotli copy), is added to the
+# manifest the exe went into, or else to the live one.
+sign_linux() {
+  local p=$1 target=$2 bin bin_sum="" base=$BASE prev what check=() log="$WORK/verify-$1.log"
+  bin=$(bin_of "$p")
+  [ -n "$bin" ] && [ ! -f "$WORK/$p.signed" ] || return 0
+  [ -f "$FILES/$bin" ] || bin_sum=$(sum_of "$bin")
+  [ -f "$FILES/$bin" ] || [ -n "$bin_sum" ] || return 0
+  [ -z "$EXE" ] || [ -f "$FILES/$MANIFEST" ] || return 0
   [ -f "$FILES/$MANIFEST" ] && base=$MANIFEST
-  say "linux: signing $BIN into $MANIFEST (on $base)$([ -n "$bin_sum" ] && echo ", from the builder's hashes")"
-  if [ -n "$bin_sum" ]; then what=(--sha256 "${bin_sum% *}" --size "${bin_sum#* }"); else what=(--file "$BIN"); fi
+  say "$p: signing $bin into $MANIFEST (on $base)$([ -n "$bin_sum" ] && echo ", from the builder's hashes")"
+  if [ -n "$bin_sum" ]; then what=(--sha256 "${bin_sum% *}" --size "${bin_sum#* }"); else what=(--file "$bin"); fi
   (
     cd "$FILES"
-    v15-release add --app "$APP" --platform linux-x86_64 --build "$BUILD" --version "$VERSION" \
-      "${what[@]}" --url "$BIN_URL" --notes "$NOTES" \
+    v15-release add --app "$APP" --platform "$target" --build "$BUILD" --version "$VERSION" \
+      "${what[@]}" --url "$(bin_url "$p")" --notes "$NOTES" \
       --base "$base" --out "$MANIFEST.tmp" --key "$KEY" --expect-pubkey "$PUBKEY"
-  ) || die "linux: signing failed"
+  ) || die "$p: signing failed"
   mv "$FILES/$MANIFEST.tmp" "$FILES/$MANIFEST"
-  # (a manifest that fails is removed: the next run signs both again)
-  bad() { cat "$WORK/verify-linux.log"; rm -f "$FILES/$MANIFEST"; die "linux: $1"; }
+  # (If a manifest fails, it is removed; the next run signs them all
+  # again)
+  bad() { cat "$log"; rm -f "$FILES/$MANIFEST" "$WORK"/linux*.signed; die "$p: $1"; }
   prev=$({ curl -fsS --max-time 30 "$BASE" 2>/dev/null || true; } | node -e 'try{const m=JSON.parse(require("fs").readFileSync(0,"utf8"));console.log(m.latest||0)}catch{console.log(0)}' | tr -d '\r')
   [ -n "$prev" ] && [ "$prev" != "$BUILD" ] && [ "$prev" -lt "$BUILD" ] || prev=$((BUILD - 1))
-  check=()
-  [ -f "$FILES/$BIN" ] && check=(--file "$FILES/$BIN")
-  v15-release verify --manifest "$FILES/$MANIFEST" --app "$APP" --platform linux-x86_64 \
-    --pubkey "$PUBKEY" --current "$prev" "${check[@]}" > "$WORK/verify-linux.log" 2>&1 \
+  [ -f "$FILES/$bin" ] && check=(--file "$FILES/$bin")
+  v15-release verify --manifest "$FILES/$MANIFEST" --app "$APP" --platform "$target" \
+    --pubkey "$PUBKEY" --current "$prev" "${check[@]}" > "$log" 2>&1 \
     || bad "the signed manifest doesn't verify"
-  grep -q "^build $BUILD " "$WORK/verify-linux.log" || bad "an install of build $prev would not update to $BUILD"
+  grep -q "^build $BUILD " "$log" || bad "an install of build $prev would not update to $BUILD"
   if [ -n "$bin_sum" ]; then
-    grep -q "^build $BUILD .* ${bin_sum#* } bytes sha256 ${bin_sum% *}\$" "$WORK/verify-linux.log" \
-      || bad "$MANIFEST doesn't sign run $(run_of linux)'s $BIN ($bin_sum)"
+    grep -q "^build $BUILD .* ${bin_sum#* } bytes sha256 ${bin_sum% *}\$" "$log" \
+      || bad "$MANIFEST doesn't sign run $(run_of "$p")'s $bin ($bin_sum)"
   fi
-  touch "$WORK/linux.signed"
-  say "linux: $MANIFEST verified (an install of build $prev updates to $BUILD)"
-fi
+  touch "$WORK/$p.signed"
+  say "$p: $MANIFEST verified (an install of build $prev updates to $BUILD)"
+}
+sign_linux linux linux-x86_64
+sign_linux linux-arm64 linux-aarch64
 
 # the app's own extra files (older manifests, archives), once
 if [ ! -f "$WORK/extra.done" ] && [ -n "$(cfg 'c.release.extra && "y"')" ]; then
