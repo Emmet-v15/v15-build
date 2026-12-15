@@ -115,8 +115,9 @@ bin_url() {
   u=$(cfg "c.release['$1'] && c.release['$1'].url || ''")
   echo "${u:-$SITE/$(bin_of "$1")}"
 }
-# sha256 and size of a file the builder made, from its v15-sum lines
-sum_of() { cat "$WORK"/sums-* 2>/dev/null | awk -v n="$1" '$3 == n { print $1, $2; exit }'; }
+# sha256 and size of a file the builder made, from its v15-sum lines (none yet, as
+# in a LOCAL=1 build, is no match: not a failure that set -e ends on)
+sum_of() { { cat "$WORK"/sums-* 2>/dev/null || true; } | awk -v n="$1" '$3 == n { print $1, $2; exit }'; }
 run_of() { cat "$WORK/run-$1" 2>/dev/null || true; }
 
 # ── symbols (SYMBOLS=1): the server archives each platform's symbols in
@@ -475,9 +476,12 @@ fi
 # Each Linux binary, signed the same way (no brotli copy), is added to the
 # manifest the exe went into, or else to the live one.
 sign_linux() {
-  local p=$1 target=$2 bin bin_sum="" base=$BASE prev what check=() log="$WORK/verify-$1.log"
+  local p=$1 target=$2 bin bin_sum="" base=$BASE prev what check=() log="$WORK/verify-$1.log" url
   bin=$(bin_of "$p")
   [ -n "$bin" ] && [ ! -f "$WORK/$p.signed" ] || return 0
+  # here, not in the subshell below: that one is in $FILES, where $CFG (relative) isn't
+  url=$(bin_url "$p")
+  case "$url" in */ | "") die "$p: no file name in its URL ($url)" ;; esac
   [ -f "$FILES/$bin" ] || bin_sum=$(sum_of "$bin")
   [ -f "$FILES/$bin" ] || [ -n "$bin_sum" ] || return 0
   [ -z "$EXE" ] || [ -f "$FILES/$MANIFEST" ] || return 0
@@ -487,7 +491,7 @@ sign_linux() {
   (
     cd "$FILES"
     v15-release add --app "$APP" --platform "$target" --build "$BUILD" --version "$VERSION" \
-      "${what[@]}" --url "$(bin_url "$p")" --notes "$NOTES" \
+      "${what[@]}" --url "$url" --notes "$NOTES" \
       --base "$base" --out "$MANIFEST.tmp" --key "$KEY" --expect-pubkey "$PUBKEY"
   ) || die "$p: signing failed"
   mv "$FILES/$MANIFEST.tmp" "$FILES/$MANIFEST"
