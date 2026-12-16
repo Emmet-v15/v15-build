@@ -583,12 +583,14 @@ for pull in $ready; do
   prefix=$(j "$pull" 'c.tag.replace(/^\^/, "").replace(/-\[0-9\]\+\$$/, "")')
   tag="$prefix-$BUILD"
   rel="$WORK/$name"
+  replaced=0
   if gh release view "$tag" --repo "$repo" > /dev/null 2>&1 \
     && old=$(gh release download "$tag" --repo "$repo" -p SHA256SUMS -O - 2>/dev/null | tr -d '\r') \
     && [ -n "$old" ] && [ "$old" != "$(tr -d '\r' < "$rel/SHA256SUMS")" ]; then
     # (signed from a build that has since been made again)
     say "$tag: on GitHub with other files; replacing it"
     gh release delete "$tag" --repo "$repo" --cleanup-tag -y > /dev/null || die "$tag: deleting the stale release failed"
+    replaced=1
   fi
   if gh release view "$tag" --repo "$repo" > /dev/null 2>&1; then
     up=$(gh release view "$tag" --repo "$repo" --json assets -q '.assets[].name' | tr -d '\r')
@@ -608,21 +610,32 @@ for pull in $ready; do
     | while read -r old; do gh release delete "$old" --repo "$repo" --cleanup-tag -y > /dev/null && say "pruned $old"; done
 
   from=$(cat "$WORK/$name.from" 2>/dev/null || true)
-  if ssh "$REMOTE" "grep -qF '$name: $tag installed' /var/log/release-pull.log"; then
+  # Installed already: the server's log says so, and what it installed is this
+  # SHA256SUMS. A build resumed to add a platform signs the manifest again and
+  # replaces the release, so the same tag has other files to install (live-<name>
+  # holds the SHA256SUMS it was installed with; an empty one, from before, is
+  # stale; none, from another PC or a pruned folder, goes by the log alone).
+  installed=0
+  ssh "$REMOTE" "grep -qF '$name: $tag installed' /var/log/release-pull.log" && installed=1
+  if [ "$installed" = 1 ] && [ "$replaced" = 0 ] \
+    && { [ ! -f "$WORK/live-$name" ] || cmp -s "$WORK/live-$name" "$rel/SHA256SUMS"; }; then
     say "$tag: installed already"
-  elif [ -n "$from" ]; then
-    say "$tag → $REMOTE (release-pull $name, the builder's files from$(echo "$from" | sed 's/ --from / /g'))"
-    # release-pull fetches the release and the run's files, decrypts them with
-    # the artifact key (on stdin, after the token; never stored there), checks
-    # them against SHA256SUMS and the signed manifest, places each file
-    # (manifests last) and fetches every served file back to verify its hash.
-    { gh auth token; tr -d '\r\n' < "$ART"; echo; } | ssh "$REMOTE" "release-pull $name '$tag'$from" \
-      || die "$tag: release-pull failed: resume with BUILD=$BUILD"
   else
-    say "$tag → $REMOTE (release-pull $name)"
-    gh auth token | ssh "$REMOTE" "release-pull $name '$tag'" || die "$tag: release-pull failed: resume with BUILD=$BUILD"
+    [ "$installed" = 0 ] || say "$tag: installed before with other files (signed again since); installing it again"
+    if [ -n "$from" ]; then
+      say "$tag → $REMOTE (release-pull $name, the builder's files from$(echo "$from" | sed 's/ --from / /g'))"
+      # release-pull fetches the release and the run's files, decrypts them with
+      # the artifact key (on stdin, after the token; never stored there), checks
+      # them against SHA256SUMS and the signed manifest, places each file
+      # (manifests last) and fetches every served file back to verify its hash.
+      { gh auth token; tr -d '\r\n' < "$ART"; echo; } | ssh "$REMOTE" "release-pull $name '$tag'$from" \
+        || die "$tag: release-pull failed: resume with BUILD=$BUILD"
+    else
+      say "$tag → $REMOTE (release-pull $name)"
+      gh auth token | ssh "$REMOTE" "release-pull $name '$tag'" || die "$tag: release-pull failed: resume with BUILD=$BUILD"
+    fi
   fi
-  touch "$WORK/live-$name"
+  cp "$rel/SHA256SUMS" "$WORK/live-$name"
 done
 
 archive_symbols

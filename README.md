@@ -504,6 +504,9 @@ and 17 MB up). Until the server's release-pull is the version that can fetch fro
 builder. `BUILD=<id>` resumes a
 build by skipping any completed steps (built, signed, on GitHub,
 installed), ensuring that a mid-failure is retried rather than rebuilt;
+a release signed again on a resume (a platform added later) replaces its GitHub release and
+is installed again, since `state/release/<build>/live-<config>` keeps the `SHA256SUMS` each was
+installed with;
 the builder's files expire after a day, and a platform built again is
 signed again. `LOCAL=1` builds on this PC instead (for Windows and Android, using the
 same cargo command and features or the same build commands, subject to the
