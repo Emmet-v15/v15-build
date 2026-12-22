@@ -500,19 +500,18 @@ Nothing large crosses this PC's connection except an APK (star's, doomsday's: ab
 and 17 MB up). Until the server's release-pull is the version that can fetch from the builder
 (preflight warns), the files come down and go up in the release as before.
 
-`DRY=1` halts after signing, with every file but the APK still on the
-builder. `BUILD=<id>` resumes a
-build by skipping any completed steps (built, signed, on GitHub,
-installed), ensuring that a mid-failure is retried rather than rebuilt;
-a release signed again on a resume (a platform added later) replaces its GitHub release and
-is installed again, since `state/release/<build>/live-<config>` keeps the `SHA256SUMS` each was
-installed with;
-the builder's files expire after a day, and a platform built again is
-signed again. `LOCAL=1` builds on this PC instead (for Windows and Android, using the
-same cargo command and features or the same build commands, subject to the
-RAM rule) to handle a GitHub outage or billing block; those files go up in
-the GitHub release, as before. Work is stored in `state/release/<build>/`
-(keeping the newest 3).
+`DRY=1` halts once signing is done, leaving every file except the APK on the builder. `CHECK=1`
+runs the preflight on its own, under a release's rules, for an app whose script does something
+before the release (star's `deploy.sh`). `BUILD=<id>` picks up a build by skipping any finished
+steps (built, signed, on GitHub, installed), so a mid-failure is retried rather than rebuilt
+from scratch; a release re-signed during a resume (say a platform was added later) replaces its
+GitHub release and gets installed again, because `state/release/<build>/live-<config>` retains
+the `SHA256SUMS` they were each installed with; main may have advanced past the build's commit,
+provided no newer build exists; the builder's files expire after a day, and any platform rebuilt
+is signed again. `LOCAL=1` builds locally instead (for Windows and Android, via the same cargo
+command and features or the same build commands, subject to the RAM rule) to work around a
+GitHub outage or billing block; those files are uploaded in the GitHub release as usual. Work is
+kept in `state/release/<build>/` (retaining the 3 most recent).
 
 ### Symbols
 

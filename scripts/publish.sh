@@ -13,12 +13,16 @@
 # them with the app's artifact key sent on stdin. Only an APK comes down, to be
 # signed with the keystore here.
 #   DRY=1      build and sign only (state/release/<build>/), nothing released
+#   CHECK=1    the preflight alone, as a release has it (not DRY's allowances):
+#              nothing built or released. For a script with steps of its own
+#              before the release (star's deploy.sh)
 #   LOCAL=1    build here instead of on the builder (a GitHub outage or a
 #              billing block): the same commands, under the RAM rule; the
 #              platforms this PC can't build wait for a later run. Its files
 #              go up in the GitHub release, as before
 #   BUILD=<id> resume that build: whatever already happened (built, signed,
-#              released on GitHub, installed) is skipped
+#              released on GitHub, installed) is skipped. Its commit may be behind
+#              main by then, as long as no newer build is out
 #   PLATFORMS="windows android"  build only these this time (a release
 #              needing another platform's files waits)
 #   NOTES=...  the release notes the app shows
@@ -49,6 +53,8 @@ top=$PWD
 # the app's builder: "builder" in its ops/build.json (README.md, "Builders")
 V15_BUILDER=$(v15_builder)
 DRY="${DRY:-0}"
+CHECK="${CHECK:-0}"
+[ "$CHECK" != 1 ] || DRY=0
 LOCAL="${LOCAL:-0}"
 REMOTE="${REMOTE:-empire}"
 NOTES="${NOTES:-}"
@@ -219,6 +225,14 @@ case "$PUBKEY" in *[!0-9a-f]* | "") problem "release.pubkey: the 64 hex digits t
 [ ${#PUBKEY} = 64 ] || problem "release.pubkey: 64 hex digits"
 [ -n "$PACKAGE" ] || problem "release.package (or \"package\"): the Cargo package whose version is the release's"
 
+# (what the kit and Tauri compile in when set: a test's update source and key, its app id. A
+# `LOCAL=1` build would ship them, and any installation from it would never receive updates again)
+for v in V15_TEST_MANIFEST_URL V15_TEST_PUBKEY V15_BUILD_ID TAURI_CONFIG; do
+  [ -z "${!v:-}" ] || problem "$v is set, and would ship in the build: unset it"
+done
+
+STATE="$top/state"
+[ -f "$STATE/build-artifacts.key" ] || STATE="$main_root/state"
 git fetch -q origin main || problem "git fetch origin main failed"
 SHA=$(git rev-parse HEAD)
 BRANCH=$(git rev-parse --abbrev-ref HEAD)
@@ -228,14 +242,19 @@ if [ "$SHA" != "$(git rev-parse origin/main)" ]; then
   elif [ "$DRY" = 1 ] && [ -n "$(git branch -r --contains HEAD 2>/dev/null)" ]; then
     # (a dry run may try a pushed branch; a release is main's)
     warn+=("HEAD (${SHA::7}, $BRANCH) is not main: a dry run only")
+  elif [ -n "${BUILD:-}" ] && [ "$(cat "$STATE/release/$BUILD/sha" 2>/dev/null)" = "$SHA" ] && git merge-base --is-ancestor HEAD origin/main; then
+    # A build of this commit, started when it was the latest on main: main advancing further doesn't
+    # stop it, a newer release does (this one would replace it)
+    prefix=$(j "$(echo "$PULLS" | head -1)" 'c.tag.replace(/^\^/, "").replace(/-\[0-9\]\+\$$/, "")')
+    newest=$(git ls-remote --tags origin "$prefix-[0-9]*" | sed -nE "s#.*refs/tags/$prefix-([0-9]+)\$#\1#p" | sort -n | tail -1) \
+      || problem "the releases on GitHub can't be listed"
+    [ "${newest:-0}" -le "$BUILD" ] || problem "$prefix-$newest is out, newer than this build ($BUILD): a new build, from main"
   else problem "HEAD (${SHA::7}, $BRANCH) is not main as GitHub has it: release from main (git switch main; git pull)"; fi
 fi
 [ -z "$(git status --porcelain --untracked-files=no)" ] || problem "uncommitted changes would not be in it: commit or stash them"
 
 KEYFILE=$(cfg 'c.release.key || "state/update-signing.pem"')
 KEY=$(local_file "$KEYFILE")
-STATE="$top/state"
-[ -f "$STATE/build-artifacts.key" ] || STATE="$main_root/state"
 ART="$STATE/build-artifacts.key"
 [ -f "$KEY" ] || problem "no $KEYFILE (the app's update key; never regenerate it)"
 [ -f "$ART" ] || problem "no state/build-artifacts.key: bash ../v15-build/scripts/artifact-key.sh $REPO state/build-artifacts.key"
@@ -330,6 +349,7 @@ if [ ${#problems[@]} -gt 0 ]; then
   for p in "${problems[@]}"; do echo "publish: $p" >&2; done
   die "preflight failed: nothing built"
 fi
+[ "$CHECK" != 1 ] || { say "preflight passed"; exit 0; }
 
 VERSION=$(cargo metadata --no-deps --format-version 1 --manifest-path "$DIR/Cargo.toml" 2>/dev/null \
   | node -e 'const m=JSON.parse(require("fs").readFileSync(0,"utf8"));const p=m.packages.find(p=>p.name===process.argv[1]);if(!p)process.exit(1);console.log(p.version)' "$PACKAGE" | tr -d '\r') \
@@ -411,20 +431,25 @@ fi
 t_built=$SECONDS
 
 # ── sign ───────────────────────────────────────────────────────────────────
-if [ -n "$APK" ] && [ -f "$FILES/$APK" ] && [ ! -f "$FILES/$APK.unsigned" ]; then
-  say "android: signing $APK with $(basename "$ks") (alias $ksalias)"
-  mv "$FILES/$APK" "$FILES/$APK.unsigned"
-  "$zipalign" -f -p 4 "$FILES/$APK.unsigned" "$FILES/$APK.aligned" > /dev/null
-  # (pass the password via the environment: apksigner reads the file only up to the line
-  # break)
-  V15_KS_PASS=$(tr -d '\r\n' < "$kspw") "$apksigner" sign --ks "$ks" --ks-key-alias "$ksalias" \
-    --ks-pass env:V15_KS_PASS --key-pass env:V15_KS_PASS \
-    --out "$FILES/$APK" "$FILES/$APK.aligned" || { mv "$FILES/$APK.unsigned" "$FILES/$APK"; die "android: signing failed"; }
-  rm -f "$FILES/$APK.aligned" "$FILES/$APK.idsig"
-fi
+# The signed APK is written beside the unsigned one and replaces it only once complete, so if this
+# is interrupted at any moment, signing starts over. $APK.signed stores the hash of what was signed
+# here: a valid signature alone proves nothing, as the build could have signed it with a debug key.
 if [ -n "$APK" ] && [ -f "$FILES/$APK" ]; then
-  cert=$("$apksigner" verify --print-certs "$FILES/$APK" 2>/dev/null | grep -m1 "SHA-256 digest" | sed 's/.*: //' | tr -d '\r')
-  [ -n "$cert" ] || die "android: $APK doesn't verify"
+  apk_hash() { sha256sum < "$FILES/$APK" | cut -d' ' -f1; }
+  if [ "$(cat "$WORK/$APK.signed" 2>/dev/null)" != "$(apk_hash)" ]; then
+    say "android: signing $APK with $(basename "$ks") (alias $ksalias)"
+    "$zipalign" -f -p 4 "$FILES/$APK" "$WORK/$APK.aligned" > /dev/null || die "android: zipalign failed"
+    # (pass the password via the environment: apksigner only reads the file up to the
+    # newline)
+    V15_KS_PASS=$(tr -d '\r\n' < "$kspw") "$apksigner" sign --ks "$ks" --ks-key-alias "$ksalias" \
+      --ks-pass env:V15_KS_PASS --key-pass env:V15_KS_PASS \
+      --out "$WORK/$APK.new" "$WORK/$APK.aligned" || die "android: signing failed"
+    sha256sum < "$WORK/$APK.new" | cut -d' ' -f1 > "$WORK/$APK.signed"
+    mv -f "$WORK/$APK.new" "$FILES/$APK"
+    rm -f "$WORK/$APK.aligned" "$WORK/$APK.new.idsig"
+  fi
+  cert=$("$apksigner" verify --print-certs "$FILES/$APK" 2>/dev/null | grep -m1 "SHA-256 digest" | sed 's/.*: //' | tr -d '\r' || true)
+  [ -n "$cert" ] || { rm -f "$WORK/$APK.signed"; die "android: $APK doesn't verify"; }
   say "android: $APK signed, certificate SHA-256 $cert"
 fi
 
