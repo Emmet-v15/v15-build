@@ -57,7 +57,7 @@ requires only the top-level keys (the original form, all optional):
 
 | key | |
 |---|---|
-| `deps` | private repositories it fetches, as cargo git dependencies on `https://github.com/<owner>/<repo>` (≤ 4) |
+| `deps` | private repositories it pulls down, as cargo git dependencies on `https://github.com/<owner>/<repo>` (≤ 4), pinned to the commits that any `Cargo.lock` in the repository specifies ([Several locks](#several-locks)) |
 | `dir` | the path to the Cargo workspace folder, relative to the root; default `.` |
 | `tools` | tools the build needs beyond Rust and Node: `nasm`, `bun` (`bun:<version>`; default 1.4.2) |
 | `package`, `exe` | what a release builds (with `V15_BUILD_ID` set to the build id) |
@@ -428,6 +428,17 @@ warns, and fails once the kit beside it is v0.9.0 or later (two copies are two
 notification clients, and on Android duplicate JNI symbols). The kit's own
 repository builds its crates by path (it releases the notify host), so its
 locks are not checked.
+
+### Several locks
+
+A repository may hold crates with a `Cargo.lock` alongside the one in `dir`.
+Before the keys are deleted, a run (`scripts/fetch.sh`) downloads everything in
+`dir`'s lock, plus from every other tracked lock only the commits it pins from
+the `deps` repositories, so those crates can pin a different kit than `dir`'s.
+Whatever is public in them gets fetched when a command builds them; a lock
+nothing builds costs nothing. An unfetchable commit triggers a warning: it
+only fails the job if a command actually builds that crate. `kit.sh` and
+`bump-kit.sh` also read every tracked lock, for any crate in the kit.
 
 ## A release
 

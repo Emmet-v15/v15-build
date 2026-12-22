@@ -68,16 +68,22 @@ for app in "${apps[@]}"; do
   ok=1
   # Tauri is updated only when its pins moved: unlocking it otherwise
   # reshuffles its dependencies' versions for nothing
-  want="v15-shell v15-update v15-release"
-  [ "$notify" = 1 ] && want="$want v15-notify"
+  moved=""
   # shellcheck disable=SC2086
-  git -C "$top" diff -- $tomls | grep -qE '^\+tauri(-build)? *=' && want="$want tauri tauri-build"
+  git -C "$top" diff -- $tomls | grep -qE '^\+tauri(-build)? *=' && moved="tauri tauri-build"
   # each lock that holds the kit, updated for the kit (and Tauri) alone
   for lock in $(cd "$top" && git ls-files -- '*Cargo.lock' 'Cargo.lock' | tr -d '\r'); do
     grep -qE 'Emmet-v15/v15-(kit|notify)' "$top/$lock" || continue
     ldir=$(dirname "$top/$lock")
-    pkgs=""
-    for p in $want; do grep -q "^name = \"$p\"\$" "$top/$lock" && pkgs="$pkgs -p $p"; done
+    # the kit's crates in this lock, whichever ones they are, each pinned to
+    # its version (a lock can hold two); never an empty list: "cargo update"
+    # with no names moves everything
+    pkgs=$(tr -d '\r' < "$top/$lock" | awk -v notify="$notify" '
+      /^name = / { n = $3; gsub(/"/, "", n) }
+      /^version = / { v = $3; gsub(/"/, "", v) }
+      /^source = / && ($0 ~ /Emmet-v15\/v15-kit[?#"]/ || (notify && $0 ~ /Emmet-v15\/v15-notify[?#"]/)) { print "-p " n "@" v }' | sort -u | tr '\n' ' ')
+    [ -n "$pkgs" ] || continue
+    for p in $moved; do grep -q "^name = \"$p\"\$" "$top/$lock" && pkgs="$pkgs -p $p"; done
     # shellcheck disable=SC2086
     if ! out=$(cd "$ldir" && cargo update -q $pkgs 2>&1 && cargo metadata --locked --format-version 1 2>&1 > /dev/null); then
       echo "$name: $lock doesn't resolve with $to:"
