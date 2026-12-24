@@ -66,7 +66,8 @@ while IFS= read -r lock; do
   done < <(tr -d '\r' < "$lock" | awk '
     function out() {
       if (s ~ /Emmet-v15\/v15-notify/) { if (n == "v15-notify") print "notify", v, s }
-      else if (s ~ /Emmet-v15\/v15-kit/ || (s == "" && n ~ /^v15-(shell|headless|update|release|crypto|notify|report)$/))
+      # (its repository holds crates of others too, with versions of their own)
+      else if ((s ~ /Emmet-v15\/v15-kit/ && n ~ /^v15-/) || (s == "" && n ~ /^v15-(shell|headless|update|release|crypto|notify|report)$/))
         print "kit", v, (s == "" ? "-" : s)
     }
     /^\[\[package\]\]/ { if (n != "") out(); n = ""; v = ""; s = "" }
